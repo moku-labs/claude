@@ -22,6 +22,8 @@ import { shellCommands } from "./shell.mjs";
  * @property {string} key what the runner is started with: `bun run test` and the script it names share one key
  * @property {"full" | "subset"} scope full: the project's whole `test` script
  * @property {boolean} exitKnown true when the exit status of the whole line is the test's own
+ * @property {boolean} [alone] true when the line runs nothing but the tests: no `cd`, no git, no other command,
+ *   and no `VAR=value` before them, which may narrow or skip a part of the suite
  */
 
 /**
@@ -36,6 +38,8 @@ import { shellCommands } from "./shell.mjs";
  * @property {"rails" | "agent" | "hook"} by the rails' check, an agent's shell, or the commit hook
  * @property {string} [agent] the agent type, for a run from a subagent's shell
  * @property {Outcome} [repeats] set when the same command had already run on this tree: the outcome of that run
+ * @property {boolean} [reusable] an agent's run the close may take: the line was the test command alone, run
+ *   from the project's root, and its outcome is its own exit status
  * @property {number} [passed]
  * @property {number} [failed]
  * @property {Timing[]} [slowest]
@@ -77,6 +81,9 @@ const SCRIPT_DEPTH = 3;
 const ASSIGNMENT = /^\w+=/;
 const TEST_SCRIPT = /^(?:test|e2e|coverage)(?:[:.-]|$)/;
 const SLOW_SETTING = /^slowTestMs:\s*(\d+)\s*$/m;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const ON = new Set(["on", "true", "yes"]);
+const OFF = new Set(["off", "false", "no"]);
 
 /** Arguments that only narrow a run: paths, `--project <name>`, `-t <name>`. */
 const NARROWING = /^(?:\s+(?:--project(?:=|\s+)[\w-]+|(?:-t|--testNamePattern)\s+\S+|[^-\s]\S*))+$/;
@@ -99,12 +106,13 @@ const RUNNERS = new Set(["vitest", "playwright", "jest"]);
  */
 export function testCommand(line, root) {
   const scripts = readScripts(root);
-  const tests = shellCommands(line).map((segment) => invoked(segment.words)).filter((words) => isTest(words));
+  const segments = shellCommands(line);
+  const tests = segments.map((segment) => invoked(segment.words)).filter((words) => isTest(words));
   if (tests.length === 0) return undefined;
 
   const key = tests.map((words) => keyOfWords(words, scripts, SCRIPT_DEPTH)).join(" && ");
 
-  return { command: tests.map((words) => words.join(" ")).join(" && "), key, scope: key === fullKey(root) ? "full" : "subset", exitKnown: isPlainChain(line) };
+  return { command: tests.map((words) => words.join(" ")).join(" && "), key, scope: key === fullKey(root) ? "full" : "subset", exitKnown: isPlainChain(line), alone: segments.length === tests.length && !segments.some((segment) => ASSIGNMENT.test(segment.words[0] ?? "")) };
 }
 
 /**
@@ -174,6 +182,105 @@ export function earlierRun(runs, test, tree) {
   const isPartOf = (/** @type {TestRun} */ run) => run.outcome === "green" && run.scope === "full" && test.key.startsWith(`${run.key} `) && NARROWING.test(test.key.slice(run.key.length));
 
   return runs.findLast((run) => run.tree === tree && (run.key === test.key || isPartOf(run)));
+}
+
+/**
+ * The green run of the project's whole test script that already answers the close on this tree, or
+ * undefined. Whoever ran it counts (the rails, an agent's shell, the commit hook), but only when every
+ * fact matches: the same tree (tracked files and untracked ones that are not ignored, edits included), the
+ * same key (the whole `test` script, no other flag), the whole scope, a green outcome with no failed test,
+ * and no later run of that key on that tree that was red or unread. An agent's run counts only when the
+ * hook marked it `reusable`: a lone test command, in the root, judged by its own exit status. A line with a
+ * pipe, a filter, a `cd`, a stash or a checkout around the tests is never taken. One mismatch and the script runs.
+ *
+ * @param {TestRun[]} runs the log, oldest first
+ * @param {string | undefined} key `fullKey(root)`
+ * @param {string | undefined} tree `treeKey(root)`
+ * @returns {TestRun | undefined}
+ * @example
+ * greenFullRun(readRuns(root), fullKey(root), treeKey(root))?.by; // "agent"
+ */
+export function greenFullRun(runs, key, tree) {
+  if (!key || !tree) return undefined;
+
+  const latest = runs.findLast((run) => run.tree === tree && run.key === key && run.scope === "full");
+  if (!latest || latest.outcome !== "green" || (latest.failed ?? 0) > 0) return undefined;
+  if (latest.by === "agent" && latest.reusable !== true) return undefined;
+
+  return latest;
+}
+
+/**
+ * Whether `check tests` may take a green whole run from the log instead of running the script: on unless
+ * the frontmatter of `.claude/moku.local.md` says `testReuse: off` (or `false`, `no`). A value it does not
+ * know leaves reuse on, with a warning to print.
+ *
+ * @param {string} root project root
+ * @returns {{ allowed: boolean, warning?: string }}
+ * @example
+ * reuseAllowed(root); // { allowed: true }
+ */
+export function reuseAllowed(root) {
+  const value = setting(root, "testReuse");
+  if (value === undefined) return mentions(root, "testReuse") ? { allowed: true, warning: "Warning: .claude/moku.local.md mentions `testReuse`, but not as a frontmatter line `testReuse: off`; reuse stays on." } : { allowed: true };
+  if (ON.has(value)) return { allowed: true };
+  if (OFF.has(value)) return { allowed: false };
+
+  return { allowed: true, warning: `Warning: \`testReuse: ${value}\` in .claude/moku.local.md is not on, off, true, false, yes or no; reuse stays on.` };
+}
+
+/**
+ * How the close checks tests: `full` runs the whole script, `related` runs typecheck, lint and the tests
+ * related to the change's diff, and leaves the whole script to the run before push. Read from
+ * `closeTests:` in `.claude/moku.local.md`; `full` when unset or unknown.
+ *
+ * @param {string} root project root
+ * @returns {"full" | "related"}
+ * @example
+ * closeTestsMode(root); // "full"
+ */
+export function closeTestsMode(root) {
+  return setting(root, "closeTests") === "related" ? "related" : "full";
+}
+
+/**
+ * @param {string} root
+ * @param {string} name
+ * @returns {boolean} whether `.claude/moku.local.md` names the setting anywhere, read or not
+ */
+function mentions(root, name) {
+  try {
+    return readFileSync(join(root, SETTINGS_FILE), "utf8").includes(name);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One setting from the YAML frontmatter of `.claude/moku.local.md`: the body's notes never count. Quotes
+ * and a trailing `# comment` are dropped, and the value is read in lower case.
+ *
+ * @param {string} root
+ * @param {string} name
+ * @returns {string | undefined} undefined when the file, the frontmatter or the setting is missing
+ * @example
+ * setting(root, "closeTests"); // "related"
+ */
+function setting(root, name) {
+  let text;
+  try {
+    text = readFileSync(join(root, SETTINGS_FILE), "utf8");
+  } catch {
+    return undefined;
+  }
+
+  const frontmatter = FRONTMATTER.exec(text)?.[1];
+  if (frontmatter === undefined) return undefined;
+
+  const line = frontmatter.split(/\r?\n/).find((entry) => entry.startsWith(`${name}:`));
+  if (line === undefined) return undefined;
+
+  return line.slice(name.length + 1).replace(/\s+#.*$/, "").trim().replace(/^(["'])(.*)\1$/, "$2").toLowerCase();
 }
 
 /**

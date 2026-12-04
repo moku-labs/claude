@@ -5,7 +5,6 @@
  * Handlers own the ledger edits; decisions are delegated to transitions.mjs and guard.mjs.
  */
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +20,8 @@ import { LOOP_STATIONS, OPTIONAL_STATIONS, WRITING_STATIONS, routeFor, tweakTier
 import { STAGES_FILE, currentStage, readStages, splitOffer, splitSignal, stageLine, stagesText, weakDod } from "./stages.mjs";
 import { parseTestOutput, readings } from "./test-output.mjs";
 import { reportLines, slowOffer, statusLine } from "./test-report.mjs";
-import { appendRun, earlierRun, fullKey, readRuns, saveOutput, slowThreshold, summarize, treeKey } from "./test-runs.mjs";
+import { relatedCheck, runScript } from "./related-tests.mjs";
+import { appendRun, closeTestsMode, earlierRun, fullKey, greenFullRun, readRuns, reuseAllowed, saveOutput, slowThreshold, summarize, treeKey } from "./test-runs.mjs";
 import { CLOSE_CHECKLIST, canClose, canEnter, canFinish } from "./transitions.mjs";
 import { COMMAND_USAGE } from "./usage.mjs";
 import { isDone, markWave, nextWave, readWaves } from "./waves.mjs";
@@ -240,9 +240,18 @@ export function skip({ root, positional, flags }) {
  * commit while nothing is uncommitted; the ledger keeps the commit of the last green run, and a check on
  * that commit does not run the script again. A commit or an edit names another tree, so the script runs.
  * The Bash hook writes the same record after a commit whose pre-commit hook ran the whole test script
- * (commit-hook.mjs): that commit is the green run. No other run from a shell confirms anything here.
+ * (commit-hook.mjs): that commit is the green run.
  *
- * @param {Args} args positional: tests | verify | docs
+ * A green run of the whole script in the test-run log is reused too, whoever ran it, when it ran on this
+ * very tree with the same command and nothing on that tree ran red after it (`greenFullRun`). The answer
+ * names the run it rests on. `testReuse: off` in `.claude/moku.local.md` turns that off.
+ *
+ * With `closeTests: related` in `.claude/moku.local.md`, the check runs typecheck, lint and the tests
+ * related to the change's diff instead of the whole script (related-tests.mjs), and falls back to the
+ * whole script, saying why, whenever the related set is empty or cannot be computed. `--full` always runs
+ * the whole script.
+ *
+ * @param {Args} args positional: tests | verify | docs; flags: change, full
  * @returns {Result}
  * @example
  * check({ root, positional: ["tests"], flags: {} });
@@ -261,18 +270,54 @@ export function check({ root, positional, flags }) {
   const tree = cleanHead(root);
   if (tree !== undefined && ledger.testsGreenAt === tree) return confirm(root, ledger, change, item, ` (green on ${tree.slice(0, 7)}, not run again)`);
 
+  // A green whole run on these very files is in the log: it answers, whoever ran it
+  const reuse = reuseAllowed(root);
+  const warned = (/** @type {Result} */ result) => withWarning(result, reuse.warning);
+  const reused = reuse.allowed ? greenFullRun(readRuns(root), fullKey(root), treeKey(root)) : undefined;
+  if (reused) return warned(confirm(root, ledger, change, item, ` (${reusedLine(reused)}, not run again)`));
+
+  // The project's scoped close: typecheck, lint and the related tests, or a stated fallback to the whole script
+  const scoped = flags.full !== true && closeTestsMode(root) === "related" ? relatedCheck(root, change) : undefined;
+  if (scoped?.refused) return warned(refused(scoped.refused));
+  if (scoped?.confirmed) return warned(confirm(root, ledger, change, item, scoped.confirmed));
+  const fallback = scoped?.fallback ? ` (${scoped.fallback}, so the whole script ran)` : "";
+
   // A red run confirms nothing, and what an earlier run proved is no longer trusted
   const red = runTests(root);
   if (red) {
     ledger.testsGreenAt = undefined;
     saveLedger(root, ledger);
-    return refused(red);
+    return warned(refused(fallback ? `${red}\nNote:${fallback}.` : red));
   }
 
   // Remember the tree only when it is still the one the run started on
   ledger.testsGreenAt = cleanHead(root) === tree ? tree : undefined;
 
-  return confirm(root, ledger, change, item);
+  return warned(confirm(root, ledger, change, item, fallback));
+}
+
+/**
+ * @param {Result} result
+ * @param {string | undefined} warning
+ * @returns {Result} the result with the warning as its last line, when there is one
+ */
+function withWarning(result, warning) {
+  return warning ? { ...result, lines: [...result.lines, warning] } : result;
+}
+
+/**
+ * What a reused run was, for the checklist line.
+ *
+ * @param {import("./test-runs.mjs").TestRun} run
+ * @returns {string}
+ * @example
+ * reusedLine(run); // "reused the green run of `bun run test` by an agent at 2026-12-04T12:30:10Z, 12083 tests, on tree 2589258"
+ */
+function reusedLine(run) {
+  const who = run.by === "agent" ? "an agent" : run.by === "hook" ? "the commit hook" : "the rails";
+  const count = run.passed === undefined ? "" : `, ${run.passed} tests`;
+
+  return `reused the green run of \`${run.command}\` by ${who} at ${run.at}${count}, on tree ${run.tree?.slice(0, 7)}`;
 }
 
 /**
@@ -859,12 +904,6 @@ export function mayStop({ root }) {
   return refused(`Change ${active.id} is inside station "${active.station}". Finish the station, or run \`moku-rails pause --reason <why>\` if you are waiting for the user.`);
 }
 
-/** Longest the test script may run before the check gives up. */
-const TEST_TIMEOUT_MS = 15 * 60 * 1000;
-
-/** Most output the test script may print. Node's default of 1 MB killed a large suite, reported as a timeout. */
-const TEST_MAX_BUFFER = 64 * 1024 * 1024;
-
 /** The rails' test run, as the test-run log names it. */
 const TEST_COMMAND = "node --run test";
 
@@ -878,17 +917,15 @@ const TEST_COMMAND = "node --run test";
  */
 function runTests(root) {
   const tree = treeKey(root);
-  const started = Date.now();
-  const run = spawnSync(process.execPath, ["--run", "test"], { cwd: root, encoding: "utf8", timeout: TEST_TIMEOUT_MS, maxBuffer: TEST_MAX_BUFFER });
-  const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+  const { status, output, started } = runScript(root, "test");
 
   const kept = saveOutput(root, output);
-  logRun(root, { tree, started, green: run.status === 0, output });
-  if (run.status === 0) return undefined;
+  logRun(root, { tree, started, green: status === 0, output });
+  if (status === 0) return undefined;
 
   const tail = output.trim().split("\n").slice(-15).join("\n");
 
-  return `The test script is red (exit ${run.status ?? "timeout"}), so "tests" stays unconfirmed. Fix the tests, then run the check again. The whole output is in ${kept}.\n${tail}`;
+  return `The test script is red (exit ${status ?? "timeout"}), so "tests" stays unconfirmed. Fix the tests, then run the check again. The whole output is in ${kept}.\n${tail}`;
 }
 
 /**

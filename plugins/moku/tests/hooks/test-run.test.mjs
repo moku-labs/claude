@@ -368,3 +368,64 @@ describe("test-run hook: a worktree lane", () => {
     assert.deepEqual(readRuns(lane).map((run) => run.by), ["agent", "hook"]);
   });
 });
+
+describe("test-run hook: which agent runs the close may reuse", () => {
+  /** A change to check, and the answer of `check tests` after the agent's run. The script itself cannot run here: a rerun is red. */
+  function checkAfter(root) {
+    rails(root, "open", "2026-12-04-reuse", "--size", "S", "--type", "fix");
+    return rails(root, "check", "tests", "--change", "2026-12-04-reuse");
+  }
+
+  it("reuses a lone `bun run test` from the project's root whose exit status is its own", () => {
+    const root = project();
+    green(root, "bun run test");
+
+    const check = checkAfter(root);
+    assert.equal(check.code, 0, check.text);
+    assert.match(check.text, /reused the green run of `bun run test` by an agent/);
+  });
+
+  it("does not reuse a run behind a pipe or a filter: only its totals were read", () => {
+    for (const line of ["bun run test 2>&1 | tail -30", "bun run test | grep -E 'Tests'", "bun run test > log.txt 2>&1; echo done"]) {
+      const root = project();
+      green(root, line);
+
+      assert.equal(readRuns(root).at(-1).scope, "full", line);
+      assert.equal(checkAfter(root).code, 2, line);
+    }
+  });
+
+  it("does not reuse a run whose line does more than the tests: the files may have been other files during the run", () => {
+    for (const line of ["git stash -u && bun run test && git stash pop", "git checkout main -- src/x.ts && bun run test && git checkout -", "bun run test && node check.mjs"]) {
+      const root = project();
+      green(root, line);
+
+      assert.equal(checkAfter(root).code, 2, line);
+    }
+  });
+
+  it("does not reuse a run with variables set on the line: they may narrow or skip the suite", () => {
+    for (const line of ["SKIP_SLOW=1 bun run test", "VITEST_INCLUDE=src/a/** bun run test", "CI=1 bun run test"]) {
+      const root = project();
+      green(root, line);
+
+      assert.equal(readRuns(root).at(-1).scope, "full", line);
+      assert.equal(readRuns(root).at(-1).reusable, undefined, line);
+      assert.equal(checkAfter(root).code, 2, line);
+    }
+  });
+
+  it("does not reuse a run started in a subfolder, by `cd` or by the shell's own folder", () => {
+    const root = project({ "packages.txt": "" });
+    mkdirSync(join(root, "packages", "editor"), { recursive: true });
+    green(root, "cd packages/editor && bun run test");
+    assert.equal(checkAfter(root).code, 2, "cd into a subfolder");
+
+    const other = project();
+    mkdirSync(join(other, "packages", "editor"), { recursive: true });
+    const call = bash(other, "bun run test", { cwd: join(other, "packages", "editor") });
+    call.before();
+    call.passed(GREEN);
+    assert.equal(checkAfter(other).code, 2, "a shell already in a subfolder");
+  });
+});

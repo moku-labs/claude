@@ -52,6 +52,9 @@ Anything about this repository's moku setup worth keeping next to the settings.
 | `bundleSizeTarget.js` | 8 | JS bundle target in KB, gzipped. |
 | `bundleSizeTarget.css` | 10 | CSS bundle target in KB, gzipped. |
 | `pluginIndexMaxLines` | 40 | Effective wiring lines the write hook allows in `plugins/*/index.ts`. |
+| `slowTestMs` | 1000 | A test at or over this many ms is slow in `moku-rails tests` and at the close. |
+| `closeTests` | `full` | `related`: `moku-rails close` / `check tests` run `typecheck`, `lint` and `vitest run --changed <startCommit>` instead of the whole test script, and fall back to the whole script (saying why) when no test is related or the set cannot be computed. The whole script then runs once before push (`moku-rails check tests --full`). Needs a `test` script that is one `vitest run`. |
+| `testReuse` | `on` | `off` (or `false`, `no`; an unknown value warns and stays on): `check tests` never takes a green whole run from `.planning/tests/runs.jsonl` and always runs the script. Only for tests that read git-ignored files which change on their own. |
 
 Model choice is not a project setting any more: every agent and skill pins `model` and `effort` in
 its own frontmatter (`DECISIONS §4`). Notification and sound settings are gone with the hooks that

@@ -10,6 +10,7 @@
  * `moku-rails check tests` accepts that without another run.
  */
 
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -97,8 +98,38 @@ function runOf(command, start) {
     by: "agent",
     ...(typeof payload.agent_type === "string" ? { agent: payload.agent_type } : {}),
     ...(start.repeats ? { repeats: start.repeats } : {}),
+    ...(isReusable(command, background) ? { reusable: true } : {}),
     ...readings(parsed),
   };
+}
+
+/**
+ * Whether the close may take this run instead of running the script: the whole script, alone on the line
+ * (no `cd`, stash, checkout or other command that could show the tests other files), in the project's root,
+ * finished without an error, and with an exit status that is the test's own (no pipe, no filter, no `;`).
+ *
+ * @param {import("../lib/rails/test-runs.mjs").TestCommand} command
+ * @param {boolean} background
+ * @returns {boolean}
+ */
+function isReusable(command, background) {
+  if (command.scope !== "full" || command.alone !== true || !command.exitKnown) return false;
+  if (background || payload.is_interrupt === true || event !== "PostToolUse") return false;
+
+  return sameFolder(typeof payload.cwd === "string" ? payload.cwd : process.cwd(), root);
+}
+
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean} whether both name one folder, links resolved
+ */
+function sameFolder(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 }
 
 /**

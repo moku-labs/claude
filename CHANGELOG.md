@@ -2,6 +2,29 @@
 
 Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/changelog/0.1-0.62.md).
 
+## 0.99.0 (2026-12-04)
+
+### Changed
+- **The close runs the whole test suite less often** (F298). In Memory Missing (~12k tests, 4–7 min a run)
+  `moku-rails tests` counted 136 green re-runs on an unchanged tree (1906 s) and 212 repeated red or unread
+  runs (6225 s), and every close ran the suite again.
+  - *A green whole run in the log is reused.* `moku-rails check tests` (and `close`, which runs it) takes a
+    green run of the project's whole `test` script from `.planning/tests/runs.jsonl` when it ran on the
+    same tree (tracked and untracked files that are not ignored, edits included) with the same key, the
+    whole scope, no failed test, and no red or unread run of that key on that tree after it. Whoever ran
+    it counts: the rails, the commit hook, or an agent's `bun run test` when the line was that command alone,
+    in the project's root, with its own exit status (a pipe, a filter, a `cd`, a `VAR=value`, a stash or a
+    checkout on the line make it advice only). The answer names the run it rests on. `testReuse: off` (or `false`, `no`) in
+    the frontmatter of `.claude/moku.local.md` turns it off; an unknown value, or a mention it cannot read, warns.
+  - *`closeTests: related`*, a project setting in `.claude/moku.local.md` (default `full`): the check runs
+    the `typecheck` and `lint` scripts and `vitest run --changed <startCommit>` instead of the whole
+    script, and falls back to the whole script, saying why, when no test is related, the output has no
+    totals, the test script is not one `vitest run`, or the change has no start commit. The related run is
+    logged as a part and never stands for the whole script, which then runs once before push:
+    `moku-rails check tests --full` (also `close --full`).
+  - Docs: `moku-testing/references/test-runs.md` (what confirms `tests`), `plugin-settings.md` (`closeTests`,
+    `testReuse`, `slowTestMs`), the conductor's skill.
+
 ## 0.98.0 (2026-11-18)
 
 ### Changed

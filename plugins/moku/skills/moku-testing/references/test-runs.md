@@ -28,7 +28,8 @@ a full run that the commit hook then ran a second time.
    that goes through is the full run on the new HEAD. Do not run the script right before that commit or
    right after it.
 6. **The close run is mandatory.** `moku-rails close` refuses without a green `tests` on the current
-   tree. Nothing in this file removes that run.
+   tree. A green whole run that is already in the log for this tree is that run (see below); nothing
+   else in this file removes it.
 
 ## Who runs what
 
@@ -41,7 +42,8 @@ a full run that the commit hook then ran a second time.
 | The coverage step | `bun run test:coverage`. It runs every test | `bun run test` beside it on the same tree |
 | A verify fix cycle | `bun run test` once, after the last fix of the cycle | One run per fix |
 | A commit whose hook runs the whole script | Nothing. The hook runs it | The script before or after the commit |
-| The close of a change | `moku-rails close` (it runs `check tests` itself), always | Another run when it answers `green on <sha>, not run again` |
+| The close of a change | `moku-rails close` (it runs `check tests` itself), always | Another run when it answers `green on <sha>, not run again` or `reused the green run of …` |
+| Before push, in a project with `closeTests: related` | `moku-rails check tests --full` once, or the push hook's whole run | A whole run per close |
 
 ## What the commit hook proves
 
@@ -56,8 +58,35 @@ a full run that the commit hook then ran a second time.
 So when changes close together: commit first, then `moku-rails check tests` for each. With a hook that
 runs the whole script that is zero extra runs; without one it is one run for all of them.
 
-Only two things confirm `tests` for the close: the rails' own run, and a commit through a hook that runs
-the whole script. A test run from a shell never does, however green it was.
+## What confirms `tests` at the close
+
+`moku-rails check tests` (and `close`, which runs it) answers in this order:
+
+1. **The commit the ledger remembers.** The rails' own green run, or a commit through a hook that runs
+   the whole script, on this HEAD with nothing uncommitted: `green on <sha>, not run again`.
+2. **A green whole run in the log on this tree.** Whoever ran it: the rails, an agent's shell, the commit
+   hook. Every fact must match: the same tree (tracked files and untracked ones that are not ignored,
+   edits included), the same key (the project's whole `test` script, no extra flag: `--coverage`,
+   `--maxWorkers=2` or a path is another command), the whole scope, outcome green with no failed test,
+   and no red or unread run of that key on that tree after it. An agent's run counts only when the line
+   was the test command alone (`bun run test`, `bun run test > file 2>&1`), started in the project's root,
+   and judged by its own exit status: a pipe or filter (`| tail`, `| grep`, `; echo`), a `cd`, a `VAR=value`
+   before the command (it may narrow or skip a part of the suite), or another
+   command on the line (`git stash`, `git checkout`, a second script) makes it advice only, never proof.
+   The answer names the run:
+   ``reused the green run of `bun run test` by an agent at <time>, <n> tests, on tree <hash>, not run again``.
+   Files that git ignores are not in the tree; a project whose tests read ignored files that change on
+   their own sets `testReuse: off` (or `false`, `no`) in the frontmatter of `.claude/moku.local.md`. A
+   mention of `testReuse` the rails cannot read there (no frontmatter, `testReuse : off`, indented) warns.
+3. **`closeTests: related`**, when the project sets it in `.claude/moku.local.md`: the `typecheck` and
+   `lint` scripts (each when it exists), then `vitest run --changed <startCommit>`: the tests Vitest relates
+   to everything that changed since the change was opened, committed or not. A red step refuses. The run
+   goes to the log as a part (`subset`), so it never stands for the whole script. It falls back to the
+   whole script, and says why, when no test is related, when the output has no totals, when the test
+   script is not one `vitest run`, or when the change has no start commit. The whole script then runs once
+   before push: `moku-rails check tests --full`, or a push hook that runs it. A data file that tests read
+   at run time is not in Vitest's module graph; that run before push is what covers it.
+4. **The whole script**, `node --run test`. `--full` skips step 3, never step 2.
 
 ## What is recorded
 
