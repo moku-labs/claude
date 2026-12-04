@@ -271,13 +271,15 @@ export function check({ root, positional, flags }) {
   if (tree !== undefined && ledger.testsGreenAt === tree) return confirm(root, ledger, change, item, ` (green on ${tree.slice(0, 7)}, not run again)`);
 
   // A green whole run on these very files is in the log: it answers, whoever ran it
-  const reused = reuseAllowed(root) ? greenFullRun(readRuns(root), fullKey(root), treeKey(root)) : undefined;
-  if (reused) return confirm(root, ledger, change, item, ` (${reusedLine(reused)}, not run again)`);
+  const reuse = reuseAllowed(root);
+  const warned = (/** @type {Result} */ result) => withWarning(result, reuse.warning);
+  const reused = reuse.allowed ? greenFullRun(readRuns(root), fullKey(root), treeKey(root)) : undefined;
+  if (reused) return warned(confirm(root, ledger, change, item, ` (${reusedLine(reused)}, not run again)`));
 
   // The project's scoped close: typecheck, lint and the related tests, or a stated fallback to the whole script
   const scoped = flags.full !== true && closeTestsMode(root) === "related" ? relatedCheck(root, change) : undefined;
-  if (scoped?.refused) return refused(scoped.refused);
-  if (scoped?.confirmed) return confirm(root, ledger, change, item, scoped.confirmed);
+  if (scoped?.refused) return warned(refused(scoped.refused));
+  if (scoped?.confirmed) return warned(confirm(root, ledger, change, item, scoped.confirmed));
   const fallback = scoped?.fallback ? ` (${scoped.fallback}, so the whole script ran)` : "";
 
   // A red run confirms nothing, and what an earlier run proved is no longer trusted
@@ -285,13 +287,22 @@ export function check({ root, positional, flags }) {
   if (red) {
     ledger.testsGreenAt = undefined;
     saveLedger(root, ledger);
-    return refused(fallback ? `${red}\nNote:${fallback}.` : red);
+    return warned(refused(fallback ? `${red}\nNote:${fallback}.` : red));
   }
 
   // Remember the tree only when it is still the one the run started on
   ledger.testsGreenAt = cleanHead(root) === tree ? tree : undefined;
 
-  return confirm(root, ledger, change, item, fallback);
+  return warned(confirm(root, ledger, change, item, fallback));
+}
+
+/**
+ * @param {Result} result
+ * @param {string | undefined} warning
+ * @returns {Result} the result with the warning as its last line, when there is one
+ */
+function withWarning(result, warning) {
+  return warning ? { ...result, lines: [...result.lines, warning] } : result;
 }
 
 /**

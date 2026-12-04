@@ -209,7 +209,7 @@ describe("closeTests: related", () => {
 
   it("takes a green whole run on this tree first: nothing runs", () => {
     const { root, calls } = project({ setting: "closeTests: related" });
-    appendRun(root, { at: "2026-12-04T12:00:00.000Z", command: "bun run test", key: fullKey(root), scope: "full", tree: treeKey(root), outcome: "green", by: "agent", passed: 10 });
+    appendRun(root, { at: "2026-12-04T12:00:00.000Z", command: "bun run test", key: fullKey(root), scope: "full", tree: treeKey(root), outcome: "green", by: "agent", passed: 10, reusable: true });
 
     const check = rails(root, "check", "tests");
 

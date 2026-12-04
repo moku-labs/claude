@@ -22,6 +22,7 @@ import { shellCommands } from "./shell.mjs";
  * @property {string} key what the runner is started with: `bun run test` and the script it names share one key
  * @property {"full" | "subset"} scope full: the project's whole `test` script
  * @property {boolean} exitKnown true when the exit status of the whole line is the test's own
+ * @property {boolean} [alone] true when the line runs nothing but the tests: no `cd`, no git, no other command
  */
 
 /**
@@ -36,6 +37,8 @@ import { shellCommands } from "./shell.mjs";
  * @property {"rails" | "agent" | "hook"} by the rails' check, an agent's shell, or the commit hook
  * @property {string} [agent] the agent type, for a run from a subagent's shell
  * @property {Outcome} [repeats] set when the same command had already run on this tree: the outcome of that run
+ * @property {boolean} [reusable] an agent's run the close may take: the line was the test command alone, run
+ *   from the project's root, and its outcome is its own exit status
  * @property {number} [passed]
  * @property {number} [failed]
  * @property {Timing[]} [slowest]
@@ -77,8 +80,9 @@ const SCRIPT_DEPTH = 3;
 const ASSIGNMENT = /^\w+=/;
 const TEST_SCRIPT = /^(?:test|e2e|coverage)(?:[:.-]|$)/;
 const SLOW_SETTING = /^slowTestMs:\s*(\d+)\s*$/m;
-const CLOSE_SETTING = /^closeTests:\s*["']?(\w+)["']?\s*$/m;
-const REUSE_SETTING = /^testReuse:\s*["']?(\w+)["']?\s*$/m;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const ON = new Set(["on", "true", "yes"]);
+const OFF = new Set(["off", "false", "no"]);
 
 /** Arguments that only narrow a run: paths, `--project <name>`, `-t <name>`. */
 const NARROWING = /^(?:\s+(?:--project(?:=|\s+)[\w-]+|(?:-t|--testNamePattern)\s+\S+|[^-\s]\S*))+$/;
@@ -101,12 +105,13 @@ const RUNNERS = new Set(["vitest", "playwright", "jest"]);
  */
 export function testCommand(line, root) {
   const scripts = readScripts(root);
-  const tests = shellCommands(line).map((segment) => invoked(segment.words)).filter((words) => isTest(words));
+  const segments = shellCommands(line);
+  const tests = segments.map((segment) => invoked(segment.words)).filter((words) => isTest(words));
   if (tests.length === 0) return undefined;
 
   const key = tests.map((words) => keyOfWords(words, scripts, SCRIPT_DEPTH)).join(" && ");
 
-  return { command: tests.map((words) => words.join(" ")).join(" && "), key, scope: key === fullKey(root) ? "full" : "subset", exitKnown: isPlainChain(line) };
+  return { command: tests.map((words) => words.join(" ")).join(" && "), key, scope: key === fullKey(root) ? "full" : "subset", exitKnown: isPlainChain(line), alone: segments.length === tests.length };
 }
 
 /**
@@ -183,7 +188,9 @@ export function earlierRun(runs, test, tree) {
  * undefined. Whoever ran it counts (the rails, an agent's shell, the commit hook), but only when every
  * fact matches: the same tree (tracked files and untracked ones that are not ignored, edits included), the
  * same key (the whole `test` script, no other flag), the whole scope, a green outcome with no failed test,
- * and no later run of that key on that tree that was red or unread. One mismatch and the script runs.
+ * and no later run of that key on that tree that was red or unread. An agent's run counts only when the
+ * hook marked it `reusable`: a lone test command, in the root, judged by its own exit status. A line with a
+ * pipe, a filter, a `cd`, a stash or a checkout around the tests is never taken. One mismatch and the script runs.
  *
  * @param {TestRun[]} runs the log, oldest first
  * @param {string | undefined} key `fullKey(root)`
@@ -197,21 +204,27 @@ export function greenFullRun(runs, key, tree) {
 
   const latest = runs.findLast((run) => run.tree === tree && run.key === key && run.scope === "full");
   if (!latest || latest.outcome !== "green" || (latest.failed ?? 0) > 0) return undefined;
+  if (latest.by === "agent" && latest.reusable !== true) return undefined;
 
   return latest;
 }
 
 /**
- * Whether `check tests` may take a green whole run from the log instead of running the script:
- * on unless `.claude/moku.local.md` says `testReuse: off`.
+ * Whether `check tests` may take a green whole run from the log instead of running the script: on unless
+ * the frontmatter of `.claude/moku.local.md` says `testReuse: off` (or `false`, `no`). A value it does not
+ * know leaves reuse on, with a warning to print.
  *
  * @param {string} root project root
- * @returns {boolean}
+ * @returns {{ allowed: boolean, warning?: string }}
  * @example
- * reuseAllowed(root); // true
+ * reuseAllowed(root); // { allowed: true }
  */
 export function reuseAllowed(root) {
-  return setting(root, REUSE_SETTING) !== "off";
+  const value = setting(root, "testReuse");
+  if (value === undefined || ON.has(value)) return { allowed: true };
+  if (OFF.has(value)) return { allowed: false };
+
+  return { allowed: true, warning: `Warning: \`testReuse: ${value}\` in .claude/moku.local.md is not on, off, true, false, yes or no; reuse stays on.` };
 }
 
 /**
@@ -225,20 +238,34 @@ export function reuseAllowed(root) {
  * closeTestsMode(root); // "full"
  */
 export function closeTestsMode(root) {
-  return setting(root, CLOSE_SETTING) === "related" ? "related" : "full";
+  return setting(root, "closeTests") === "related" ? "related" : "full";
 }
 
 /**
+ * One setting from the YAML frontmatter of `.claude/moku.local.md`: the body's notes never count. Quotes
+ * and a trailing `# comment` are dropped, and the value is read in lower case.
+ *
  * @param {string} root
- * @param {RegExp} pattern one capture group
- * @returns {string | undefined} the setting's value in `.claude/moku.local.md`
+ * @param {string} name
+ * @returns {string | undefined} undefined when the file, the frontmatter or the setting is missing
+ * @example
+ * setting(root, "closeTests"); // "related"
  */
-function setting(root, pattern) {
+function setting(root, name) {
+  let text;
   try {
-    return pattern.exec(readFileSync(join(root, SETTINGS_FILE), "utf8"))?.[1];
+    text = readFileSync(join(root, SETTINGS_FILE), "utf8");
   } catch {
     return undefined;
   }
+
+  const frontmatter = FRONTMATTER.exec(text)?.[1];
+  if (frontmatter === undefined) return undefined;
+
+  const line = frontmatter.split(/\r?\n/).find((entry) => entry.startsWith(`${name}:`));
+  if (line === undefined) return undefined;
+
+  return line.slice(name.length + 1).replace(/\s+#.*$/, "").trim().replace(/^(["'])(.*)\1$/, "$2").toLowerCase();
 }
 
 /**
