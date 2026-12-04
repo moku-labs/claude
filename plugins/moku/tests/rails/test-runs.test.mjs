@@ -276,6 +276,8 @@ describe("moku-rails check tests, in the log", () => {
   it("marks a second run on an unchanged dirty tree as a repeat, and a run after an edit as a new one", () => {
     const { root } = project();
     built(root);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude", "moku.local.md"), "testReuse: off\n");
     writeFileSync(join(root, "streak.ts"), "export const a = 1;\n");
 
     rails(root, "check", "tests");
@@ -309,6 +311,8 @@ describe("moku-rails tests", () => {
   it("prints the runs, the redundant runs with their seconds, and the slow tests over the threshold", () => {
     const { root } = project({ slowMs: 2100 });
     built(root);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude", "moku.local.md"), "testReuse: off\n");
     writeFileSync(join(root, "streak.ts"), "export const a = 1;\n");
     rails(root, "check", "tests");
     rails(root, "check", "tests");
@@ -336,21 +340,83 @@ describe("moku-rails tests", () => {
 });
 
 describe("moku-rails close, with the log", () => {
-  it("still refuses without a green `tests` on the current tree, whatever the log holds", () => {
+  it("reuses a green whole run an agent made on this very tree, and says which", () => {
     const { root, turnRed } = project();
     built(root);
+    rails(root, "check", "verify");
+    rails(root, "check", "docs");
 
-    // A green run by an agent on this very tree is in the log; it is not the rails' own check,
-    // so close runs the script itself, and the script is red now
+    // The script would be red now: only the reuse can close
+    appendRun(root, run({ command: "bun run test", key: fullKey(root), tree: treeKey(root), passed: 12083, at: "2026-12-04T12:30:10.194Z" }));
+    turnRed();
+    const closed = rails(root, "close");
+
+    assert.equal(closed.code, 0, closed.text);
+    assert.match(closed.text, /Confirmed at close: tests\./);
+    assert.equal(readRuns(root).length, 1, "nothing ran");
+  });
+
+  it("names the reused run in the check's answer", () => {
+    const { root } = project();
+    built(root);
+    appendRun(root, run({ command: "bun run test", key: fullKey(root), tree: treeKey(root), passed: 12083, at: "2026-12-04T12:30:10.194Z" }));
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.match(check.text, new RegExp(`reused the green run of \`bun run test\` by an agent at 2026-12-04T12:30:10.194Z, 12083 tests, on tree ${treeKey(root).slice(0, 7)}, not run again`));
+  });
+
+  it("runs the script when the log's green run is on another tree, another command, red, partial or followed by a red run", () => {
+    const { root, turnRed } = project();
+    built(root);
+    const tree = treeKey(root);
+    const key = fullKey(root);
+
+    appendRun(root, run({ key, tree: "0000000000000000000000000000000000000000" }));
+    appendRun(root, run({ key: `${key} --coverage`, tree }));
+    appendRun(root, run({ key, tree, scope: "subset" }));
+    appendRun(root, run({ key, tree, outcome: "unknown" }));
+    appendRun(root, run({ key, tree, failed: 1 }));
+    appendRun(root, run({ key, tree }));
+    appendRun(root, run({ key, tree, outcome: "red" }));
+    turnRed();
+
+    const check = rails(root, "check", "tests");
+    assert.equal(check.code, 2, "the script ran, and it is red");
+    assert.match(check.text, /test script is red/);
+    assert.equal(readRuns(root).at(-1).by, "rails");
+  });
+
+  it("runs the script after an edit, even with a green run on the old tree", () => {
+    const { root, turnRed } = project();
+    built(root);
     appendRun(root, run({ key: fullKey(root), tree: treeKey(root) }));
+    writeFileSync(join(root, "streak.ts"), "export const a = 1;\n");
+    turnRed();
+
+    assert.equal(rails(root, "check", "tests").code, 2);
+  });
+
+  it("does not reuse with `testReuse: off`", () => {
+    const { root, turnRed } = project();
+    built(root);
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude", "moku.local.md"), "testReuse: off\n");
+    appendRun(root, run({ key: fullKey(root), tree: treeKey(root) }));
+    turnRed();
+
+    assert.equal(rails(root, "check", "tests").code, 2);
+  });
+
+  it("still refuses a red check, and close keeps refusing", () => {
+    const { root, turnRed } = project();
+    built(root);
     rails(root, "check", "verify");
     rails(root, "check", "docs");
     turnRed();
-    const early = rails(root, "close");
-    assert.equal(early.code, 2);
-    assert.match(early.text, /red/);
 
-    // A red check confirms nothing, and close keeps refusing
+    assert.equal(rails(root, "close").code, 2);
     assert.equal(rails(root, "check", "tests").code, 2);
     assert.equal(rails(root, "close").code, 2);
   });

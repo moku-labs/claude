@@ -77,6 +77,8 @@ const SCRIPT_DEPTH = 3;
 const ASSIGNMENT = /^\w+=/;
 const TEST_SCRIPT = /^(?:test|e2e|coverage)(?:[:.-]|$)/;
 const SLOW_SETTING = /^slowTestMs:\s*(\d+)\s*$/m;
+const CLOSE_SETTING = /^closeTests:\s*["']?(\w+)["']?\s*$/m;
+const REUSE_SETTING = /^testReuse:\s*["']?(\w+)["']?\s*$/m;
 
 /** Arguments that only narrow a run: paths, `--project <name>`, `-t <name>`. */
 const NARROWING = /^(?:\s+(?:--project(?:=|\s+)[\w-]+|(?:-t|--testNamePattern)\s+\S+|[^-\s]\S*))+$/;
@@ -174,6 +176,69 @@ export function earlierRun(runs, test, tree) {
   const isPartOf = (/** @type {TestRun} */ run) => run.outcome === "green" && run.scope === "full" && test.key.startsWith(`${run.key} `) && NARROWING.test(test.key.slice(run.key.length));
 
   return runs.findLast((run) => run.tree === tree && (run.key === test.key || isPartOf(run)));
+}
+
+/**
+ * The green run of the project's whole test script that already answers the close on this tree, or
+ * undefined. Whoever ran it counts (the rails, an agent's shell, the commit hook), but only when every
+ * fact matches: the same tree (tracked files and untracked ones that are not ignored, edits included), the
+ * same key (the whole `test` script, no other flag), the whole scope, a green outcome with no failed test,
+ * and no later run of that key on that tree that was red or unread. One mismatch and the script runs.
+ *
+ * @param {TestRun[]} runs the log, oldest first
+ * @param {string | undefined} key `fullKey(root)`
+ * @param {string | undefined} tree `treeKey(root)`
+ * @returns {TestRun | undefined}
+ * @example
+ * greenFullRun(readRuns(root), fullKey(root), treeKey(root))?.by; // "agent"
+ */
+export function greenFullRun(runs, key, tree) {
+  if (!key || !tree) return undefined;
+
+  const latest = runs.findLast((run) => run.tree === tree && run.key === key && run.scope === "full");
+  if (!latest || latest.outcome !== "green" || (latest.failed ?? 0) > 0) return undefined;
+
+  return latest;
+}
+
+/**
+ * Whether `check tests` may take a green whole run from the log instead of running the script:
+ * on unless `.claude/moku.local.md` says `testReuse: off`.
+ *
+ * @param {string} root project root
+ * @returns {boolean}
+ * @example
+ * reuseAllowed(root); // true
+ */
+export function reuseAllowed(root) {
+  return setting(root, REUSE_SETTING) !== "off";
+}
+
+/**
+ * How the close checks tests: `full` runs the whole script, `related` runs typecheck, lint and the tests
+ * related to the change's diff, and leaves the whole script to the run before push. Read from
+ * `closeTests:` in `.claude/moku.local.md`; `full` when unset or unknown.
+ *
+ * @param {string} root project root
+ * @returns {"full" | "related"}
+ * @example
+ * closeTestsMode(root); // "full"
+ */
+export function closeTestsMode(root) {
+  return setting(root, CLOSE_SETTING) === "related" ? "related" : "full";
+}
+
+/**
+ * @param {string} root
+ * @param {RegExp} pattern one capture group
+ * @returns {string | undefined} the setting's value in `.claude/moku.local.md`
+ */
+function setting(root, pattern) {
+  try {
+    return pattern.exec(readFileSync(join(root, SETTINGS_FILE), "utf8"))?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 /**

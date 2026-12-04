@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { loadLedger } from "../../lib/rails/ledger.mjs";
+import { appendRun, fullKey, readRuns, treeKey } from "../../lib/rails/test-runs.mjs";
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "moku-rails");
+const ID = "2026-12-04-related";
+
+/** Run the CLI inside a project directory and capture code plus output. */
+function rails(root, ...args) {
+  const run = spawnSync("node", [CLI, ...args, "--root", root], { encoding: "utf8" });
+  return { code: run.status, text: `${run.stdout}${run.stderr}` };
+}
+
+/** @param {string} cwd @param {string[]} args */
+function git(cwd, ...args) {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+}
+
+/**
+ * A project whose `test` script is `vitest run`, served by a fake `vitest` in `node_modules/.bin`, with
+ * `typecheck` and `lint` scripts. Every call is written to a journal outside the project, and switches
+ * outside the project turn a step red or change what the related run prints:
+ * `related` = "some" (3 tests), "none" (Vitest's own "No test files found"), "silent" (nothing), "red".
+ */
+function project({ setting, testScript = "vitest run", git: inGit = true } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-")));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-io-")));
+  const journal = join(outside, "journal");
+  const switches = (name) => join(outside, name);
+
+  const fake = `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(journal)}, "vitest " + args.join(" ") + "\\n");
+const at = (name) => { try { return fs.readFileSync(${JSON.stringify(outside)} + "/" + name, "utf8").trim(); } catch { return ""; } };
+const totals = (passed, failed) => " Test Files  " + (failed ? failed + " failed | " : "") + "1 passed (" + (failed ? 2 : 1) + ")\\n      Tests  " + (failed ? failed + " failed | " : "") + passed + " passed (" + (passed + failed) + ")\\n";
+if (args.includes("--changed")) {
+  const mode = at("related") || "some";
+  if (mode === "none") { console.log("No test files found, exiting with code 0"); process.exit(0); }
+  if (mode === "silent") process.exit(0);
+  if (mode === "red") { console.log(totals(2, 1)); process.exit(1); }
+  console.log(totals(3, 0)); process.exit(0);
+}
+const red = at("full") === "red";
+console.log(totals(red ? 9 : 10, red ? 1 : 0));
+process.exit(red ? 1 : 0);
+`;
+  mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(root, "node_modules", ".bin", "vitest"), fake);
+  chmodSync(join(root, "node_modules", ".bin", "vitest"), 0o755);
+
+  const step = (name) => `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(journal)}, "${name}\\n"); process.exit(fs.existsSync(${JSON.stringify(switches(name))}) ? 1 : 0);`;
+  writeFileSync(join(root, "typecheck.cjs"), step("typecheck"));
+  writeFileSync(join(root, "lint.cjs"), step("lint"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "game", scripts: { test: testScript, typecheck: "node typecheck.cjs", lint: "node lint.cjs" } }));
+  writeFileSync(join(root, ".gitignore"), "node_modules/\n.claude/moku.local.md\n");
+  if (setting) {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude", "moku.local.md"), `---\n${setting}\n---\n`);
+  }
+
+  rails(root, "session", "start");
+  mkdirSync(join(root, ".planning"), { recursive: true });
+  writeFileSync(join(root, ".planning", "moku.md"), "type: game\nname: game\n");
+  if (inGit) {
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "init");
+  }
+
+  // The change, opened on that commit, and one edit of its own
+  assert.equal(rails(root, "open", ID, "--size", "S", "--type", "fix").code, 0);
+  for (const station of ["build", "verify"]) {
+    rails(root, "enter", station, "--change", ID);
+    rails(root, "done", station, "--change", ID);
+  }
+  writeFileSync(join(root, "streak.ts"), "export const streak = 1;\n");
+
+  return {
+    root,
+    calls: () => (existsSync(journal) ? readFileSync(journal, "utf8").trim().split("\n") : []),
+    set: (name, value = "") => writeFileSync(switches(name), value),
+  };
+}
+
+describe("closeTests: related", () => {
+  it("is off by default: the whole script runs and nothing else", () => {
+    const { root, calls } = project();
+
+    assert.equal(rails(root, "check", "tests").code, 0);
+    assert.deepEqual(calls(), ["vitest run"]);
+  });
+
+  it("runs typecheck, lint and the tests related to the change since its start commit, and says so", () => {
+    const { root, calls } = project({ setting: "closeTests: related" });
+    const start = git(root, "rev-parse", "HEAD");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0, check.text);
+    assert.deepEqual(calls(), ["typecheck", "lint", `vitest run --changed ${start}`]);
+    assert.match(check.text, new RegExp(`closeTests: related: typecheck, lint, 3 related tests since ${start.slice(0, 7)} green, not the whole script; it runs once before push`));
+    assert.equal(loadLedger(root).testsGreenAt, undefined, "a related run never stands for the whole script");
+
+    const [entry] = readRuns(root);
+    assert.deepEqual([entry.by, entry.scope, entry.outcome, entry.passed, entry.key], ["rails", "subset", "green", 3, `vitest run --changed ${start}`]);
+  });
+
+  it("closes the change with the related run", () => {
+    const { root, calls } = project({ setting: "closeTests: related" });
+
+    const closed = rails(root, "close");
+
+    assert.equal(closed.code, 0, closed.text);
+    assert.match(closed.text, /Confirmed at close: tests, verify, docs/);
+    assert.equal(calls().filter((call) => call === "vitest run").length, 0, "the whole script never ran");
+  });
+
+  it("falls back to the whole script when no test is related, and says why", () => {
+    const { root, calls, set } = project({ setting: "closeTests: related" });
+    set("related", "none");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0, check.text);
+    assert.equal(calls().at(-1), "vitest run");
+    assert.match(check.text, /closeTests: related found no test related to the change since [0-9a-f]{7}, so the whole script ran/);
+  });
+
+  it("falls back when the related run prints no totals", () => {
+    const { root, calls, set } = project({ setting: "closeTests: related" });
+    set("related", "silent");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.equal(calls().at(-1), "vitest run");
+    assert.match(check.text, /could not read which tests ran, so the whole script ran/);
+  });
+
+  it("falls back when the test script is not one `vitest run`", () => {
+    const { root, calls } = project({ setting: "closeTests: related", testScript: "vitest run && node lint.cjs" });
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.ok(!calls().includes("typecheck"));
+    assert.match(check.text, /needs a test script that is one `vitest run`/);
+  });
+
+  it("falls back when the change has no start commit", () => {
+    const { root, calls } = project({ setting: "closeTests: related", git: false });
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.deepEqual(calls(), ["vitest run"]);
+    assert.match(check.text, /needs the commit the change was opened on/);
+  });
+
+  it("a fallback to a red whole script is refused, and the refusal says it fell back", () => {
+    const { root, set } = project({ setting: "closeTests: related" });
+    set("related", "none");
+    set("full", "red");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 2);
+    assert.match(check.text, /test script is red/);
+    assert.match(check.text, /Note: \(closeTests: related found no test related/);
+  });
+
+  it("refuses on a red related test, without running the whole script", () => {
+    const { root, calls, set } = project({ setting: "closeTests: related" });
+    set("related", "red");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 2);
+    assert.match(check.text, /The run of the tests related to the change since [0-9a-f]{7} is red/);
+    assert.ok(!calls().includes("vitest run"));
+    assert.equal(readRuns(root).at(-1).outcome, "red");
+  });
+
+  it("refuses on a red lint, before any test runs", () => {
+    const { root, calls, set } = project({ setting: "closeTests: related" });
+    set("lint");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 2);
+    assert.match(check.text, /The lint script is red/);
+    assert.deepEqual(calls(), ["typecheck", "lint"]);
+  });
+
+  it("runs the whole script with --full", () => {
+    const { root, calls } = project({ setting: "closeTests: related" });
+
+    assert.equal(rails(root, "check", "tests", "--full").code, 0);
+    assert.deepEqual(calls(), ["vitest run"]);
+  });
+
+  it("takes a green whole run on this tree first: nothing runs", () => {
+    const { root, calls } = project({ setting: "closeTests: related" });
+    appendRun(root, { at: "2026-12-04T12:00:00.000Z", command: "bun run test", key: fullKey(root), scope: "full", tree: treeKey(root), outcome: "green", by: "agent", passed: 10 });
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.deepEqual(calls(), []);
+    assert.match(check.text, /reused the green run of `bun run test` by an agent/);
+  });
+});

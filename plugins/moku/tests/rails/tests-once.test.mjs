@@ -110,7 +110,7 @@ describe("moku-rails check tests: one green run per tree", () => {
     assert.doesNotMatch(second.text, /not run again/);
   });
 
-  it("runs the script every time while a tracked file is edited and not committed", () => {
+  it("runs the script once while a tracked file is edited and not committed: the log names the dirty tree", () => {
     const { root, runs } = project();
     built(root, "2026-10-08-first");
     built(root, "2026-10-08-second");
@@ -119,10 +119,10 @@ describe("moku-rails check tests: one green run per tree", () => {
     close(root, "2026-10-08-first");
     close(root, "2026-10-08-second");
 
-    assert.equal(runs(), 2);
+    assert.equal(runs(), 1);
   });
 
-  it("counts an untracked file as an edit", () => {
+  it("counts an untracked file in the tree, and reuses the run on that tree", () => {
     const { root, runs } = project();
     built(root, "2026-10-08-first");
     built(root, "2026-10-08-second");
@@ -131,7 +131,7 @@ describe("moku-rails check tests: one green run per tree", () => {
     close(root, "2026-10-08-first");
     close(root, "2026-10-08-second");
 
-    assert.equal(runs(), 2);
+    assert.equal(runs(), 1);
   });
 
   it("an edit after a green run runs the script again, on the same commit", () => {
@@ -153,7 +153,8 @@ describe("moku-rails check tests: one green run per tree", () => {
     built(root, "2026-10-08-second");
     close(root, "2026-10-08-first");
 
-    // Red on a new commit
+    // Red on a new commit, with files of its own
+    writeFileSync(join(root, "breaks.js"), "export const broken = true;\n");
     commit(root, "breaks");
     turnRed();
     const verdict = rails(root, "check", "tests", "--change", "2026-10-08-second");
@@ -161,15 +162,16 @@ describe("moku-rails check tests: one green run per tree", () => {
     assert.match(verdict.text, /test script is red/);
     assert.equal(rails(root, "close", "--change", "2026-10-08-second").code, 2);
 
-    // Back on the commit that was green: it is not trusted any more
+    // Back on the commit that was green: the ledger forgot it, but the log's green run on those very
+    // files answers, since every red run was on another tree
     turnGreen();
     git(root, "reset", "-q", "--hard", green);
     const again = rails(root, "check", "tests", "--change", "2026-10-08-second");
 
     assert.equal(again.code, 0);
-    assert.doesNotMatch(again.text, /not run again/);
-    // the red check, close running it again on the red tree, and the check on the old green commit
-    assert.equal(runs(), 4);
+    assert.match(again.text, /reused the green run of `node --run test` by the rails/);
+    // the first close, the red check, and close running it again on the red tree
+    assert.equal(runs(), 3);
   });
 
   it("a green script that prints more than 1 MB is green, not a timeout", () => {
