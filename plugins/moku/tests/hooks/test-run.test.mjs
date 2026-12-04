@@ -404,6 +404,17 @@ describe("test-run hook: which agent runs the close may reuse", () => {
     }
   });
 
+  it("does not reuse a run with variables set on the line: they may narrow or skip the suite", () => {
+    for (const line of ["SKIP_SLOW=1 bun run test", "VITEST_INCLUDE=src/a/** bun run test", "CI=1 bun run test"]) {
+      const root = project();
+      green(root, line);
+
+      assert.equal(readRuns(root).at(-1).scope, "full", line);
+      assert.equal(readRuns(root).at(-1).reusable, undefined, line);
+      assert.equal(checkAfter(root).code, 2, line);
+    }
+  });
+
   it("does not reuse a run started in a subfolder, by `cd` or by the shell's own folder", () => {
     const root = project({ "packages.txt": "" });
     mkdirSync(join(root, "packages", "editor"), { recursive: true });

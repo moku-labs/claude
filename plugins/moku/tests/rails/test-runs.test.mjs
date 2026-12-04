@@ -436,6 +436,21 @@ describe("moku-rails close, with the log", () => {
     assert.match(check.text, /Warning: `testReuse: maybe` in \.claude\/moku\.local\.md is not on, off, true, false, yes or no; reuse stays on\./);
   });
 
+  it("warns when the file mentions `testReuse` in a form it does not read, and reuse stays on", () => {
+    for (const text of ["testReuse: off\n", "---\ntestReuse : off\n---\n", "---\n  testReuse: off\n---\n"]) {
+      const { root } = project();
+      built(root);
+      mkdirSync(join(root, ".claude"), { recursive: true });
+      writeFileSync(join(root, ".claude", "moku.local.md"), text);
+      appendRun(root, run({ by: "rails", key: fullKey(root), tree: treeKey(root) }));
+
+      const check = rails(root, "check", "tests");
+
+      assert.equal(check.code, 0, text);
+      assert.match(check.text, /Warning: \.claude\/moku\.local\.md mentions `testReuse`, but not as a frontmatter line `testReuse: off`; reuse stays on\./, text);
+    }
+  });
+
   it("still refuses a red check, and close keeps refusing", () => {
     const { root, turnRed } = project();
     built(root);

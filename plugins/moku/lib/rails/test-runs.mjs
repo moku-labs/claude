@@ -22,7 +22,8 @@ import { shellCommands } from "./shell.mjs";
  * @property {string} key what the runner is started with: `bun run test` and the script it names share one key
  * @property {"full" | "subset"} scope full: the project's whole `test` script
  * @property {boolean} exitKnown true when the exit status of the whole line is the test's own
- * @property {boolean} [alone] true when the line runs nothing but the tests: no `cd`, no git, no other command
+ * @property {boolean} [alone] true when the line runs nothing but the tests: no `cd`, no git, no other command,
+ *   and no `VAR=value` before them, which may narrow or skip a part of the suite
  */
 
 /**
@@ -111,7 +112,7 @@ export function testCommand(line, root) {
 
   const key = tests.map((words) => keyOfWords(words, scripts, SCRIPT_DEPTH)).join(" && ");
 
-  return { command: tests.map((words) => words.join(" ")).join(" && "), key, scope: key === fullKey(root) ? "full" : "subset", exitKnown: isPlainChain(line), alone: segments.length === tests.length };
+  return { command: tests.map((words) => words.join(" ")).join(" && "), key, scope: key === fullKey(root) ? "full" : "subset", exitKnown: isPlainChain(line), alone: segments.length === tests.length && !segments.some((segment) => ASSIGNMENT.test(segment.words[0] ?? "")) };
 }
 
 /**
@@ -221,7 +222,8 @@ export function greenFullRun(runs, key, tree) {
  */
 export function reuseAllowed(root) {
   const value = setting(root, "testReuse");
-  if (value === undefined || ON.has(value)) return { allowed: true };
+  if (value === undefined) return mentions(root, "testReuse") ? { allowed: true, warning: "Warning: .claude/moku.local.md mentions `testReuse`, but not as a frontmatter line `testReuse: off`; reuse stays on." } : { allowed: true };
+  if (ON.has(value)) return { allowed: true };
   if (OFF.has(value)) return { allowed: false };
 
   return { allowed: true, warning: `Warning: \`testReuse: ${value}\` in .claude/moku.local.md is not on, off, true, false, yes or no; reuse stays on.` };
@@ -239,6 +241,19 @@ export function reuseAllowed(root) {
  */
 export function closeTestsMode(root) {
   return setting(root, "closeTests") === "related" ? "related" : "full";
+}
+
+/**
+ * @param {string} root
+ * @param {string} name
+ * @returns {boolean} whether `.claude/moku.local.md` names the setting anywhere, read or not
+ */
+function mentions(root, name) {
+  try {
+    return readFileSync(join(root, SETTINGS_FILE), "utf8").includes(name);
+  } catch {
+    return false;
+  }
 }
 
 /**

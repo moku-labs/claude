@@ -13,9 +13,9 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
     same tree (tracked and untracked files that are not ignored, edits included) with the same key, the
     whole scope, no failed test, and no red or unread run of that key on that tree after it. Whoever ran
     it counts: the rails, the commit hook, or an agent's `bun run test` when the line was that command alone,
-    in the project's root, with its own exit status (a pipe, a filter, a `cd`, a stash or a checkout on the
-    line make it advice only). The answer names the run it rests on. `testReuse: off` (or `false`, `no`) in
-    the frontmatter of `.claude/moku.local.md` turns it off; an unknown value warns.
+    in the project's root, with its own exit status (a pipe, a filter, a `cd`, a `VAR=value`, a stash or a
+    checkout on the line make it advice only). The answer names the run it rests on. `testReuse: off` (or `false`, `no`) in
+    the frontmatter of `.claude/moku.local.md` turns it off; an unknown value, or a mention it cannot read, warns.
   - *`closeTests: related`*, a project setting in `.claude/moku.local.md` (default `full`): the check runs
     the `typecheck` and `lint` scripts and `vitest run --changed <startCommit>` instead of the whole
     script, and falls back to the whole script, saying why, when no test is related, the output has no

@@ -70,12 +70,14 @@ runs the whole script that is zero extra runs; without one it is one run for all
    `--maxWorkers=2` or a path is another command), the whole scope, outcome green with no failed test,
    and no red or unread run of that key on that tree after it. An agent's run counts only when the line
    was the test command alone (`bun run test`, `bun run test > file 2>&1`), started in the project's root,
-   and judged by its own exit status: a pipe or filter (`| tail`, `| grep`, `; echo`), a `cd`, or another
+   and judged by its own exit status: a pipe or filter (`| tail`, `| grep`, `; echo`), a `cd`, a `VAR=value`
+   before the command (it may narrow or skip a part of the suite), or another
    command on the line (`git stash`, `git checkout`, a second script) makes it advice only, never proof.
    The answer names the run:
    ``reused the green run of `bun run test` by an agent at <time>, <n> tests, on tree <hash>, not run again``.
    Files that git ignores are not in the tree; a project whose tests read ignored files that change on
-   their own sets `testReuse: off` (or `false`, `no`) in the frontmatter of `.claude/moku.local.md`.
+   their own sets `testReuse: off` (or `false`, `no`) in the frontmatter of `.claude/moku.local.md`. A
+   mention of `testReuse` the rails cannot read there (no frontmatter, `testReuse : off`, indented) warns.
 3. **`closeTests: related`**, when the project sets it in `.claude/moku.local.md`: the `typecheck` and
    `lint` scripts (each when it exists), then `vitest run --changed <startCommit>`: the tests Vitest relates
    to everything that changed since the change was opened, committed or not. A red step refuses. The run
