@@ -6,12 +6,12 @@
 /** The usage line of every command, by name. */
 export const COMMAND_USAGE = {
   session: "moku-rails session start [--root <dir>]  (puts the directory on the rails)",
-  status: "moku-rails status  (where the project stands)",
+  status: "moku-rails status  (where the project stands; with fullTests: ci also CI on the default branch when it is red or unread, through gh)",
   open: "moku-rails open <id> --size Q|S|M|L --type <type> --title <title>",
   enter: "moku-rails enter <station> [--change <id>]",
   done: "moku-rails done <station> [--change <id>] [--design <slug>] [--no-design-check]",
   skip: "moku-rails skip <station> --reason <why>",
-  check: "moku-rails check tests|verify|docs [--full]  (confirms a closing-checklist item; tests reuses a green whole run on this tree, else runs the test script, or with closeTests: related typecheck, lint and the related tests; --full always runs the whole script)",
+  check: "moku-rails check tests|verify|docs [--full]  (confirms a closing-checklist item; tests reuses a green whole run on this tree, else runs the test script, or with closeTests: related typecheck, lint and the related tests (with fullTests: ci, no related test confirms on typecheck and lint and leaves the whole script to CI); --full always runs the whole script)",
   close: "moku-rails close [--change <id>] [--full]  (with every station done, confirms the open checklist itself: tests as check tests does)",
   pause: "moku-rails pause --reason <why>",
   park: "moku-rails park <id> --reason <why>",

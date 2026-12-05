@@ -29,7 +29,7 @@ function git(cwd, ...args) {
  * outside the project turn a step red or change what the related run prints:
  * `related` = "some" (3 tests), "none" (Vitest's own "No test files found"), "silent" (nothing), "red".
  */
-function project({ setting, testScript = "vitest run", git: inGit = true } = {}) {
+function project({ setting, testScript = "vitest run", git: inGit = true, checks = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-")));
   const outside = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-io-")));
   const journal = join(outside, "journal");
@@ -44,6 +44,7 @@ const totals = (passed, failed) => " Test Files  " + (failed ? failed + " failed
 if (args.includes("--changed")) {
   const mode = at("related") || "some";
   if (mode === "none") { console.log("No test files found, exiting with code 0"); process.exit(0); }
+  if (mode === "none-exit-1") { console.log("No test files found, exiting with code 1"); process.exit(1); }
   if (mode === "silent") process.exit(0);
   if (mode === "red") { console.log(totals(2, 1)); process.exit(1); }
   console.log(totals(3, 0)); process.exit(0);
@@ -59,7 +60,7 @@ process.exit(red ? 1 : 0);
   const step = (name) => `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(journal)}, "${name}\\n"); process.exit(fs.existsSync(${JSON.stringify(switches(name))}) ? 1 : 0);`;
   writeFileSync(join(root, "typecheck.cjs"), step("typecheck"));
   writeFileSync(join(root, "lint.cjs"), step("lint"));
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "game", scripts: { test: testScript, typecheck: "node typecheck.cjs", lint: "node lint.cjs" } }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "game", scripts: { test: testScript, ...(checks ? { typecheck: "node typecheck.cjs", lint: "node lint.cjs" } : {}) } }));
   writeFileSync(join(root, ".gitignore"), "node_modules/\n.claude/moku.local.md\n");
   if (setting) {
     mkdirSync(join(root, ".claude"), { recursive: true });
@@ -216,5 +217,107 @@ describe("closeTests: related", () => {
     assert.equal(check.code, 0);
     assert.deepEqual(calls(), []);
     assert.match(check.text, /reused the green run of `bun run test` by an agent/);
+  });
+});
+
+describe("closeTests: related with fullTests: ci", () => {
+  const ci = "closeTests: related\nfullTests: ci";
+
+  it("with no related test, confirms on typecheck and lint, says no test ran, and never runs the whole script", () => {
+    const { root, calls, set } = project({ setting: ci });
+    set("related", "none");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0, check.text);
+    assert.ok(!calls().includes("vitest run"), "the whole script is left to CI");
+    assert.deepEqual(calls().slice(0, 2), ["typecheck", "lint"]);
+    assert.match(check.text, /no test is related to the change since [0-9a-f]{7}, so no test ran here; typecheck and lint green; the whole script runs in CI, fullTests: ci/);
+    assert.equal(loadLedger(root).testsGreenAt, undefined, "nothing stands for the whole script");
+    assert.deepEqual([readRuns(root).at(-1).scope, readRuns(root).at(-1).passed], ["subset", undefined]);
+  });
+
+  it("closes the change with no test related to it", () => {
+    const { root, calls, set } = project({ setting: ci });
+    set("related", "none");
+
+    const closed = rails(root, "close");
+
+    assert.equal(closed.code, 0, closed.text);
+    assert.match(closed.text, /Confirmed at close: tests, verify, docs/);
+    assert.ok(!calls().includes("vitest run"));
+  });
+
+  it("says the whole script runs in CI, not before push, when related tests ran green", () => {
+    const { root } = project({ setting: ci });
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0, check.text);
+    assert.match(check.text, /3 related tests since [0-9a-f]{7} green, not the whole script; it runs in CI, fullTests: ci/);
+    assert.doesNotMatch(check.text, /before push/);
+  });
+
+  it("a red lint still refuses when no test is related", () => {
+    const { root, calls, set } = project({ setting: ci });
+    set("related", "none");
+    set("lint");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 2);
+    assert.match(check.text, /The lint script is red/);
+    assert.deepEqual(calls(), ["typecheck", "lint"]);
+  });
+
+  it("with no typecheck or lint script to rest on, falls back to the whole script", () => {
+    const { root, calls, set } = project({ setting: ci, checks: false });
+    set("related", "none");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0, check.text);
+    assert.equal(calls().at(-1), "vitest run");
+    assert.match(check.text, /no typecheck or lint script to rest on, so the whole script ran/);
+  });
+
+  it("\"No test files found\" with a failing exit is no pass: the whole script runs", () => {
+    const { root, calls, set } = project({ setting: ci });
+    set("related", "none-exit-1");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(calls().at(-1), "vitest run");
+    assert.equal(check.code, 0, check.text);
+    assert.doesNotMatch(check.text, /no test ran here/);
+  });
+
+  it("output with no totals still falls back to the whole script", () => {
+    const { root, calls, set } = project({ setting: ci });
+    set("related", "silent");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.equal(calls().at(-1), "vitest run");
+    assert.match(check.text, /could not read which tests ran, so the whole script ran/);
+  });
+
+  it("without closeTests: related, fullTests: ci changes nothing at the close: the whole script runs", () => {
+    const { root, calls } = project({ setting: "fullTests: ci" });
+
+    assert.equal(rails(root, "check", "tests").code, 0);
+    assert.deepEqual(calls(), ["vitest run"]);
+  });
+
+  it("an unknown fullTests value warns and keeps the old fallback", () => {
+    const { root, calls, set } = project({ setting: "closeTests: related\nfullTests: github" });
+    set("related", "none");
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0);
+    assert.equal(calls().at(-1), "vitest run");
+    assert.match(check.text, /`fullTests: github` in .claude\/moku.local.md is not ci or local/);
   });
 });

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { describeAgents, runningAgents } from "../hooks/agents.mjs";
 import { PROJECT_TYPES, adoptProject, detectProject, planningIgnored } from "./adopt.mjs";
+import { mainCiLine } from "./ci-main.mjs";
 import { commitHook } from "./commit-hook.mjs";
 import { guardShell, guardWrite } from "./guard.mjs";
 import { activate, adoptChange, findChange, isInitialized, isInitializing, isOnRails, loadLedger, markRouted, newChange, projectType, saveLedger, setInitializing } from "./ledger.mjs";
@@ -21,7 +22,7 @@ import { STAGES_FILE, currentStage, readStages, splitOffer, splitSignal, stageLi
 import { parseTestOutput, readings } from "./test-output.mjs";
 import { reportLines, slowOffer, statusLine } from "./test-report.mjs";
 import { relatedCheck, runScript } from "./related-tests.mjs";
-import { appendRun, closeTestsMode, earlierRun, fullKey, greenFullRun, readRuns, reuseAllowed, saveOutput, slowThreshold, summarize, treeKey } from "./test-runs.mjs";
+import { appendRun, closeTestsMode, earlierRun, fullKey, fullTests, greenFullRun, readRuns, reuseAllowed, saveOutput, slowThreshold, summarize, treeKey } from "./test-runs.mjs";
 import { CLOSE_CHECKLIST, canClose, canEnter, canFinish } from "./transitions.mjs";
 import { COMMAND_USAGE } from "./usage.mjs";
 import { isDone, markWave, nextWave, readWaves } from "./waves.mjs";
@@ -78,6 +79,12 @@ export function status({ root }) {
   const testing = statusLine(summarize(lately, slowThreshold(root)));
   if (testing) lines.push(testing);
 
+  // The whole suite runs in CI only: a red default branch is the one place its failure shows
+  const where = fullTests(root);
+  if (where.warning) lines.push(where.warning);
+  const ci = where.mode === "ci" ? mainCiLine(root) : undefined;
+  if (ci) lines.push(ci);
+
   // A plan with waves: the next one is named here, so nobody has to work it out from the tables by eye
   const stateFile = resolve(root, ".planning", "STATE.md");
   if (existsSync(stateFile)) {
@@ -98,7 +105,7 @@ export function status({ root }) {
     lines.push(`Elsewhere: ${change.id} is open in ${where}${change.station ? `, inside "${change.station}"` : ""}.${gone}`);
   }
 
-  return { code: 0, lines, data: { onRails: true, initialized, ...(adoptable ? { adoptable } : {}), debts, changes: ledger.changes, ideas: ledger.ideas, agents, elsewhere } };
+  return { code: 0, lines, data: { onRails: true, initialized, ...(adoptable ? { adoptable } : {}), debts, changes: ledger.changes, ideas: ledger.ideas, agents, elsewhere, ...(ci ? { ci } : {}) } };
 }
 
 /**
@@ -248,8 +255,9 @@ export function skip({ root, positional, flags }) {
  *
  * With `closeTests: related` in `.claude/moku.local.md`, the check runs typecheck, lint and the tests
  * related to the change's diff instead of the whole script (related-tests.mjs), and falls back to the
- * whole script, saying why, whenever the related set is empty or cannot be computed. `--full` always runs
- * the whole script.
+ * whole script, saying why, whenever the related set is empty or cannot be computed. Under `fullTests: ci`
+ * an empty related set confirms on typecheck and lint and says no test ran here: the project's CI runs the
+ * whole script. `--full` always runs the whole script.
  *
  * @param {Args} args positional: tests | verify | docs; flags: change, full
  * @returns {Result}
@@ -272,12 +280,13 @@ export function check({ root, positional, flags }) {
 
   // A green whole run on these very files is in the log: it answers, whoever ran it
   const reuse = reuseAllowed(root);
-  const warned = (/** @type {Result} */ result) => withWarning(result, reuse.warning);
+  const where = fullTests(root);
+  const warned = (/** @type {Result} */ result) => withWarning(withWarning(result, reuse.warning), where.warning);
   const reused = reuse.allowed ? greenFullRun(readRuns(root), fullKey(root), treeKey(root)) : undefined;
   if (reused) return warned(confirm(root, ledger, change, item, ` (${reusedLine(reused)}, not run again)`));
 
   // The project's scoped close: typecheck, lint and the related tests, or a stated fallback to the whole script
-  const scoped = flags.full !== true && closeTestsMode(root) === "related" ? relatedCheck(root, change) : undefined;
+  const scoped = flags.full !== true && closeTestsMode(root) === "related" ? relatedCheck(root, change, { ci: where.mode === "ci" }) : undefined;
   if (scoped?.refused) return warned(refused(scoped.refused));
   if (scoped?.confirmed) return warned(confirm(root, ledger, change, item, scoped.confirmed));
   const fallback = scoped?.fallback ? ` (${scoped.fallback}, so the whole script ran)` : "";

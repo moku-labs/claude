@@ -2,6 +2,33 @@
 
 Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/changelog/0.1-0.62.md).
 
+## 0.100.0 (2026-12-05)
+
+### Added
+- **`fullTests: ci`**, a project setting in the frontmatter of `.claude/moku.local.md` (default `local`): the
+  project's CI runs the whole test suite after the merge, so the rails no longer ask for a local whole run
+  before push (dev-loop plan v2, 2026-12-05). Other projects see no change.
+  - *With `closeTests: related`, no related test is no reason to run the whole suite.* When Vitest answers
+    `No test files found` with exit 0 and the `typecheck` and/or `lint` scripts ran green, `check tests` /
+    `close` confirm on those and say `no test ran here; … the whole script runs in CI`. Without either
+    script, on a failing exit, on output it cannot read, a non-`vitest run` script or no start commit, it
+    still falls back to the whole script. The run stays a part (`subset`) in the log and the ledger keeps
+    no green tree. The green related line says `it runs in CI` instead of `before push`.
+  - *Main is red.* `moku-rails status` (and with it the session-start and prompt hooks) reads the default
+    branch's runs through `gh run list` (3 s budget, the answer kept 5 min in `.planning/ci/main.json`) and
+    prints `CI on main is red: "<workflow>" failed on <sha>, run <id> <url>` while the latest finished run
+    of a workflow ended in failure, timeout or startup failure (cancelled does not count). No run yet, or
+    `gh` that cannot answer, is said as such, never as green. No `gh` call without `fullTests: ci`.
+  - An unknown value (`fullTests: github`) or a mention outside the frontmatter warns and keeps `local`.
+- **Long runs: background, once** (`test-runs.md` rule 7): a run over ~2 min starts once in the background
+  with its output in a file; no polling, no `sleep`, no second copy.
+
+### Changed
+- **playtest** under `fullTests: ci`: Step 1 runs the tests of the touched feature folders, not the whole
+  suite; Step 2 runs only the visual tests of the screens the change touched (`--only`, tall leg), none for a
+  change with no screen; the whole visual run is CI's and the night's.
+- Docs: `plugin-settings.md` (`fullTests`), `test-runs.md`, the conductor's skill.
+
 ## 0.99.0 (2026-12-04)
 
 ### Changed

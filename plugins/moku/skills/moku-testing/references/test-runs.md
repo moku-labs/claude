@@ -30,6 +30,11 @@ a full run that the commit hook then ran a second time.
 6. **The close run is mandatory.** `moku-rails close` refuses without a green `tests` on the current
    tree. A green whole run that is already in the log for this tree is that run (see below); nothing
    else in this file removes it.
+7. **A long run goes to the background, once.** A run that can take over two minutes (a whole suite, a
+   visual leg, a build of the game) starts once with `run_in_background`, its output in a file as in
+   rule 2, and the session is told when it ends. Meanwhile do other work or end the turn. Never poll the
+   file, never `sleep` to wait, never start a second copy while the first runs. In a non-interactive session (`claude -p`, an eval), where
+   a background end may never arrive, it runs in the foreground with a timeout long enough for it.
 
 ## Who runs what
 
@@ -44,6 +49,7 @@ a full run that the commit hook then ran a second time.
 | A commit whose hook runs the whole script | Nothing. The hook runs it | The script before or after the commit |
 | The close of a change | `moku-rails close` (it runs `check tests` itself), always | Another run when it answers `green on <sha>, not run again` or `reused the green run of …` |
 | Before push, in a project with `closeTests: related` | `moku-rails check tests --full` once, or the push hook's whole run | A whole run per close |
+| Before push, in a project with `fullTests: ci` | Nothing: CI runs the whole script after the merge. A red default branch shows in `moku-rails status` | A local whole run nobody asked for |
 
 ## What the commit hook proves
 
@@ -86,6 +92,12 @@ runs the whole script that is zero extra runs; without one it is one run for all
    script is not one `vitest run`, or when the change has no start commit. The whole script then runs once
    before push: `moku-rails check tests --full`, or a push hook that runs it. A data file that tests read
    at run time is not in Vitest's module graph; that run before push is what covers it.
+   With `fullTests: ci` in the same file, the project's CI is that whole run, and two things change: the
+   line says `it runs in CI`, and when Vitest relates no test to the change (`No test files found`, exit 0)
+   the check confirms on the `typecheck` and `lint` that ran green, saying `no test ran here`, instead of
+   running the whole script. Without a `typecheck` or `lint` script, a failing exit or output it cannot
+   read, it still falls back. Nothing it confirms stands for the whole script: the ledger keeps no green
+   tree and the log keeps the run as a part.
 4. **The whole script**, `node --run test`. `--full` skips step 3, never step 2.
 
 ## What is recorded
