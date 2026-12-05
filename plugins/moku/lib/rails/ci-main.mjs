@@ -6,6 +6,9 @@
  * nowhere else, so a red main is the one signal that it failed. GitHub cannot write to a session; the
  * session reads this line at its start and on every prompt.
  *
+ * Only `push` runs count: `--branch main` alone also matches pull requests from forks whose head branch is
+ * named `main`, and their green run would cover a red one of the real main.
+ *
  * Status runs inside hooks with a 5 s budget, so `gh` gets 3 s and its answer is kept for 5 minutes in
  * `.planning/ci/main.json`. Anything `gh` cannot answer is said as "not read", never as green.
  */
@@ -25,8 +28,11 @@ const CACHE_FILE = join(".planning", "ci", "main.json");
 /** How many recent runs of the branch are read: enough to hold the latest of each workflow. */
 const RUN_LIMIT = 40;
 
-/** The conclusions that make a workflow red. `cancelled`, `skipped` and `neutral` say nothing about the code. */
+/** The conclusions that make a workflow red. */
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
+
+/** The one conclusion that makes it green. Any other (`cancelled`, `skipped`, `neutral` …) says nothing about the code. */
+const GREEN = "success";
 
 /**
  * @typedef {object} WorkflowRun
@@ -79,7 +85,8 @@ function freshLine(root) {
 }
 
 /**
- * The latest finished run of each workflow that ended red, newest first.
+ * The latest run of each workflow that ended green or red, when it ended red, newest first. A run still
+ * going, cancelled, skipped or neutral is passed over: it says nothing, so an earlier red run still stands.
  *
  * @param {WorkflowRun[]} runs newest first, as `gh run list` prints them
  * @returns {{ run: WorkflowRun, newer: boolean }[]}
@@ -98,6 +105,7 @@ export function redRuns(runs) {
       pending.add(run.workflowName);
       continue;
     }
+    if (run.conclusion !== GREEN && !RED.has(run.conclusion)) continue;
     seen.add(run.workflowName);
     if (RED.has(run.conclusion)) red.push({ run, newer: pending.has(run.workflowName) });
   }
@@ -111,7 +119,7 @@ export function redRuns(runs) {
  */
 function listRuns(root, branch) {
   try {
-    const out = execFileSync("gh", ["run", "list", "--branch", branch, "--limit", String(RUN_LIMIT), "--json", "databaseId,workflowName,status,conclusion,headSha,url,createdAt"], { cwd: root, encoding: "utf8", timeout: GH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync("gh", ["run", "list", "--branch", branch, "--event", "push", "--limit", String(RUN_LIMIT), "--json", "databaseId,workflowName,status,conclusion,headSha,url,createdAt"], { cwd: root, encoding: "utf8", timeout: GH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
     const runs = JSON.parse(out);
     return Array.isArray(runs) ? { runs } : { problem: "gh printed no list of runs" };
   } catch (error) {
@@ -134,15 +142,23 @@ function ghProblem(error) {
 
 /**
  * @param {string} root
- * @returns {string} the branch `origin/HEAD` points at, or `main`
+ * @returns {string} the branch `origin/HEAD` points at; without it `main`, or `master` when only that one
+ *   exists on origin. No network: status runs inside hooks.
  */
 function defaultBranch(root) {
-  try {
-    const ref = execFileSync("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return ref.replace(/^origin\//, "") || "main";
-  } catch {
-    return "main";
-  }
+  const git = (/** @type {string[]} */ ...args) => {
+    try {
+      return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return "";
+    }
+  };
+  const head = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").replace(/^origin\//, "");
+  if (head) return head;
+
+  const hasMaster = git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/master") !== "";
+  const hasMain = git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main") !== "";
+  return hasMaster && !hasMain ? "master" : "main";
 }
 
 /**

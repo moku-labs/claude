@@ -15,9 +15,11 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
     still falls back to the whole script. The run stays a part (`subset`) in the log and the ledger keeps
     no green tree. The green related line says `it runs in CI` instead of `before push`.
   - *Main is red.* `moku-rails status` (and with it the session-start and prompt hooks) reads the default
-    branch's runs through `gh run list` (3 s budget, the answer kept 5 min in `.planning/ci/main.json`) and
-    prints `CI on main is red: "<workflow>" failed on <sha>, run <id> <url>` while the latest finished run
-    of a workflow ended in failure, timeout or startup failure (cancelled does not count). No run yet, or
+    branch's push runs through `gh run list --event push` (a fork's pull request from its own `main` does not
+    count; 3 s budget, the answer kept 5 min in `.planning/ci/main.json`) and prints
+    `CI on main is red: "<workflow>" failed on <sha>, run <id> <url>` while the latest green-or-red run of a
+    workflow ended in failure, timeout or startup failure. A newer cancelled, skipped or neutral run does not
+    hide it. Without `origin/HEAD` the branch is `main`, or `master` when origin has only that. No run yet, or
     `gh` that cannot answer, is said as such, never as green. No `gh` call without `fullTests: ci`.
   - An unknown value (`fullTests: github`) or a mention outside the frontmatter warns and keeps `local`.
 - **Long runs: background, once** (`test-runs.md` rule 7): a run over ~2 min starts once in the background

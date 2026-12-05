@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -71,7 +71,7 @@ describe("status: CI on the default branch, with fullTests: ci", () => {
 
     assert.equal(status.code, 0);
     assert.match(status.text, /CI on main is red: "test" failed on 1a2b3c4, run 77 https:\/\/github.com\/o\/r\/actions\/runs\/77\. Fix it or revert/);
-    assert.match(calls()[0], /^run list --branch main --limit \d+ --json /);
+    assert.match(calls()[0], /^run list --branch main --event push --limit \d+ --json /, "a fork's pull request from its own `main` is no run of main");
   });
 
   it("prints nothing about CI while every workflow is green", () => {
@@ -112,6 +112,17 @@ describe("status: CI on the default branch, with fullTests: ci", () => {
     assert.equal(calls().length, 2);
   });
 
+  it("reads master when origin has master and no main, and no origin/HEAD says otherwise", () => {
+    const { root, rails, calls } = project();
+    const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: root, stdio: "ignore" });
+    git("init", "-q", "-b", "master");
+    git("commit", "-q", "--allow-empty", "-m", "init");
+    git("update-ref", "refs/remotes/origin/master", "HEAD");
+
+    assert.match(rails("status").text, /CI on master: no workflow run on master yet/);
+    assert.match(calls()[0], /^run list --branch master --event push /);
+  });
+
   it("never calls gh without fullTests: ci", () => {
     const { rails, calls } = project("closeTests: related");
 
@@ -145,5 +156,18 @@ describe("redRuns", () => {
 
   it("a cancelled run says nothing about the code", () => {
     assert.deepEqual(redRuns([run("test", "cancelled", "2026-12-05T10:00:00Z")]), []);
+  });
+
+  it("a cancelled, skipped or neutral run newer than a red one does not hide it", () => {
+    const red = redRuns([run("test", "cancelled", "2026-12-05T12:00:00Z", 5), run("test", "skipped", "2026-12-05T11:00:00Z", 4), run("test", "neutral", "2026-12-05T10:30:00Z", 3), run("test", "failure", "2026-12-05T10:00:00Z", 2), run("test", "success", "2026-12-05T09:00:00Z", 1)]);
+
+    assert.deepEqual(
+      red.map(({ run: entry, newer }) => [entry.databaseId, newer]),
+      [[2, false]],
+    );
+  });
+
+  it("a green run after the red one ends it, also past a cancelled one", () => {
+    assert.deepEqual(redRuns([run("test", "cancelled", "2026-12-05T12:00:00Z", 3), run("test", "success", "2026-12-05T11:00:00Z", 2), run("test", "failure", "2026-12-05T10:00:00Z", 1)]), []);
   });
 });
