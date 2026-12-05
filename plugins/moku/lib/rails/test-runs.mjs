@@ -231,7 +231,8 @@ export function reuseAllowed(root) {
 
 /**
  * How the close checks tests: `full` runs the whole script, `related` runs typecheck, lint and the tests
- * related to the change's diff, and leaves the whole script to the run before push. Read from
+ * related to the change's diff, and leaves the whole script to the run before push, or to CI under
+ * `fullTests: ci`. Read from
  * `closeTests:` in `.claude/moku.local.md`; `full` when unset or unknown.
  *
  * @param {string} root project root
@@ -241,6 +242,31 @@ export function reuseAllowed(root) {
  */
 export function closeTestsMode(root) {
   return setting(root, "closeTests") === "related" ? "related" : "full";
+}
+
+/**
+ * @typedef {object} FullTests
+ * @property {"local" | "ci"} mode where the whole test script runs: `ci` when the project's CI runs it
+ * @property {string} [warning] a value or a mention the rails cannot read, said instead of guessed
+ */
+
+/**
+ * Where the project runs its whole test script: `local` (the default) asks for one local run before push;
+ * `ci` says the project's CI runs it after the push, so the rails never ask for a local whole run, a
+ * `closeTests: related` check with no related test rests on typecheck and lint, and `moku-rails status`
+ * reads the CI of the default branch. Read from `fullTests:` in the frontmatter of `.claude/moku.local.md`.
+ *
+ * @param {string} root project root
+ * @returns {FullTests}
+ * @example
+ * fullTests(root); // { mode: "ci" }
+ */
+export function fullTests(root) {
+  const value = setting(root, "fullTests");
+  if (value === undefined) return mentions(root, "fullTests") ? { mode: "local", warning: "Warning: .claude/moku.local.md mentions `fullTests`, but not as a frontmatter line `fullTests: ci`; the whole test script stays a local run before push." } : { mode: "local" };
+  if (value === "ci" || value === "local") return { mode: value };
+
+  return { mode: "local", warning: `Warning: \`fullTests: ${value}\` in .claude/moku.local.md is not ci or local; the whole test script stays a local run before push.` };
 }
 
 /**

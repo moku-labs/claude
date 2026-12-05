@@ -82,7 +82,13 @@ bun run test:visual                # the headless leg of the visual tests, when 
 ```
 
 Each of these runs once per tree. Keep the output in a file and read the file; a run on files nobody
-edited is not started again, also not in the fix loop of Step 6. This is the moku test-run rule;
+edited is not started again, also not in the fix loop of Step 6.
+
+**`fullTests: ci`** in the frontmatter of `.claude/moku.local.md` means the project's CI runs the whole
+suite and both visual legs after the merge. Then this step runs `bunx vitest run <the folders the change
+touched>` (`features/<x>/`) instead of `bun run test`, and not `test:visual` at all: Step 2 says which
+visual tests run. A change to `shared/`, `core/`, `generated/` or the engine version runs typecheck
+only here and leaves the rest to CI. The report says which tests ran and that the rest is CI's. This is the moku test-run rule;
 `moku-rails tests` prints the path of the file that holds it, and the runs that were repeated.
 
 Then the gap check: every rest node of FOCUS has at least one `walk` scenario that reaches it and
@@ -104,6 +110,12 @@ bunx moku-game visual --no-pixels --update        # only with UPDATE_BASELINES
 bunx moku-game visual --only <name> --no-pixels   # one test, headless leg only
 bunx moku-game visual --url http://127.0.0.1:3000/   # the pixel leg on a page that is served already
 ```
+
+Under `fullTests: ci` the whole run (both legs, every test) is CI's and the nightly pixel run's, never
+this station's. Run only the visual tests of the screens the change touched, one `--only <name>` each
+(a test's name starts with its area: `bureau-`, `album-`, `ep05-`), headless leg; their tall leg is
+enough, the `-short` copies run in CI. A change that touched no screen (a Q, or an S without a screen)
+runs none, and the report says so. The person may ask for more; then run what they named.
 
 The first line is what the template's `bun run test:visual` runs. Step 1 ran it already: on an unchanged
 tree its result stands, so do not run it again. Never run plain `moku-game visual` on a Mac without

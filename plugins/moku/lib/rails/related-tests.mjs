@@ -3,7 +3,8 @@
  *
  * One concern: confirm `tests` for a change by typecheck, lint and the tests Vitest relates to the change's
  * diff (`vitest run --changed <startCommit>`), and say when that cannot be done, so the caller runs the
- * whole script instead. The whole script then runs once before push, not at every close.
+ * whole script instead. The whole script then runs once before push, not at every close; under
+ * `fullTests: ci` it runs in the project's CI, and a change no test relates to rests on typecheck and lint.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -42,6 +43,12 @@ const NO_TESTS = /No test files found/;
  */
 
 /**
+ * @typedef {object} RelatedOptions
+ * @property {boolean} [ci] `fullTests: ci`: the project's CI runs the whole script, so no related test is
+ *   not a reason to run it here
+ */
+
+/**
  * Run one `package.json` script with `node --run`, which needs no package manager.
  *
  * @param {string} root project root
@@ -63,13 +70,18 @@ export function runScript(root, name, args = []) {
  * the change was opened, committed or not. Anything the scoped way cannot answer is a fallback, never a pass:
  * no start commit, a test script that is not one `vitest run`, no related test, or output with no totals.
  *
+ * One exception, under `fullTests: ci`: Vitest itself answering that no test relates to the change, with
+ * exit 0, after at least one of typecheck and lint ran green. That confirms on those checks, and the line
+ * says that no test ran here and that the whole script is left to CI.
+ *
  * @param {string} root project root
  * @param {import("./ledger.mjs").Change} change
+ * @param {RelatedOptions} [options]
  * @returns {RelatedVerdict}
  * @example
  * relatedCheck(root, change); // { confirmed: "closeTests: related: typecheck, lint and 42 related tests since abc1234 green; …" }
  */
-export function relatedCheck(root, change) {
+export function relatedCheck(root, change, options = {}) {
   const key = fullKey(root);
   if (!key || !ONE_VITEST_RUN.test(key) || key.includes(" && ")) return { fallback: `closeTests: related needs a test script that is one \`vitest run\`; this one starts \`${key ?? "nothing"}\`` };
 
@@ -89,12 +101,15 @@ export function relatedCheck(root, change) {
   const parsed = parseTestOutput(run.output);
   appendRun(root, { at: new Date(run.started).toISOString(), command: `node --run test -- --changed ${since}`, key: `${key} --changed ${base}`, scope: "subset", ...(tree && treeKey(root) === tree ? { tree } : {}), ms: Date.now() - run.started, outcome: outcomeOf(run, parsed), by: "rails", ...readings(parsed) });
 
-  if (!parsed && NO_TESTS.test(withoutColour(run.output))) return { fallback: `closeTests: related found no test related to the change since ${since}` };
+  const noneRelated = !parsed && NO_TESTS.test(withoutColour(run.output));
+  if (noneRelated && options.ci && run.status === 0 && checks.length > 0) return { confirmed: ` (closeTests: related: no test is related to the change since ${since}, so no test ran here; ${checks.join(" and ")} green; the whole script runs in CI, fullTests: ci)` };
+  if (noneRelated) return { fallback: `closeTests: related found no test related to the change since ${since}${options.ci && checks.length === 0 ? ", and the project has no typecheck or lint script to rest on" : ""}` };
   if (run.status !== 0 || (parsed?.failed ?? 0) > 0) return { refused: redLine(root, `The run of the tests related to the change since ${since}`, run) };
   if (!parsed || parsed.passed === 0) return { fallback: "closeTests: related could not read which tests ran" };
 
   const ran = [...checks, `${parsed.passed} related test${parsed.passed === 1 ? "" : "s"}`];
-  return { confirmed: ` (closeTests: related: ${ran.join(", ")} since ${since} green, not the whole script; it runs once before push)` };
+  const whole = options.ci ? "it runs in CI, fullTests: ci" : "it runs once before push";
+  return { confirmed: ` (closeTests: related: ${ran.join(", ")} since ${since} green, not the whole script; ${whole})` };
 }
 
 /**
