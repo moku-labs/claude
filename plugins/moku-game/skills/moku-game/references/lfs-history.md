@@ -6,7 +6,7 @@ hash, so it is a decision for the person, taken once, with every session of the 
 
 Measured on one game (rehearsal on a throwaway bare clone, 2026-12-07): `.git` packs 4.49 GiB → 347 MiB.
 `git lfs migrate import` took 145 s for 2 205 commits on 261 refs, `git gc --prune=now` 478 s. 10 486
-objects (4.2 GB) moved to LFS.
+objects (4.2 GB) moved to LFS: the baselines and, in that game, its art too.
 
 ## The trap: `refs/remotes`
 
@@ -48,14 +48,17 @@ Run it in the main checkout. Nothing leaves the machine before step 9.
      git show-ref --verify --quiet "refs/heads/$r" || git update-ref "refs/heads/origin-only/$r" "refs/remotes/origin/$r"
    done
    ```
-5. **Rewrite every local ref.** The include list writes the same patterns into `.gitattributes` of
-   every rewritten commit, so new files follow:
+5. **Rewrite every local ref.** The include list writes the same pattern into `.gitattributes` of
+   every rewritten commit, so new baselines follow:
    ```sh
    git lfs migrate import --everything --yes \
-     --include="*.png,*.webp,*.jpg,*.jpeg,*.mp3,*.ogg,*.wav,*.m4a,*.ttf,*.otf,*.woff,*.woff2" \
+     --include="tests/visual/baselines/**/screen*.webp" \
      --object-map=.planning/lfs-object-map.csv
    ```
-   The object map translates old commit hashes in notes and reports.
+   The object map translates old commit hashes in notes and reports. The baselines are what a new game
+   keeps in LFS. Art, sound and fonts (`*.png,*.webp,*.mp3,…`; the measured game took those too) belong in
+   the list only for a game whose CI fetches LFS objects: `@moku-labs/ci` does not yet, and its `build`
+   packs the art.
 6. **Check** before anything is deleted:
    - main's tree outside the LFS paths and `.gitattributes` equals the old main from the bundle;
    - each LFS pointer's oid equals the sha256 of the old bytes;

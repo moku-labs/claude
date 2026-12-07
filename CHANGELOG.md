@@ -13,14 +13,14 @@ Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К
   game, per-checkout `.moku/tauri*/…/target` leftovers in every worktree, session scratchpads over 1 GiB under
   the `claude-*` temp folders, linked worktrees holding real LFS baseline pictures instead of pointers,
   `git-lfs` missing or not set up while `.gitattributes` uses LFS, `moku-editor` in `disabledMcpjsonServers`,
-  and binary files in plain git at `HEAD`. It names; it never deletes.
+  and binary files in plain git at `HEAD` (information only). It names; it never deletes.
 - **`lfs-history.md`** in the `moku-game` skill: moving an existing game's picture history into Git LFS with
   `git lfs migrate import`, with the trap found in the rehearsal: `--everything` leaves `refs/remotes`, which
   kept 2.8 GB alive until removed. Measured: 4.49 GiB → 347 MiB, 145 s migrate + 478 s gc.
 
 ### Changed
-- **New game scaffold.** `.gitattributes` puts pictures, sound and fonts in Git LFS, on by
-  default. Init checks `git lfs version`, says how to install `git-lfs` when it is missing, and runs
+- **New game scaffold.** `.gitattributes` puts the visual-test baseline pictures
+  (`tests/visual/baselines/**/screen*.webp`) in Git LFS, on by default; art, sound and fonts stay in plain git. Init checks `git lfs version`, says how to install `git-lfs` when it is missing, and runs
   `git lfs install --local`, never the global form. `.gitignore` gets `screen*.actual*.webp` and
   `screen*.diff*.webp`. The game's `lefthook.yml` is light: format and lint on commit, typecheck and
   `keys --check` on push; build, the whole suite and the visual tests move to CI and an optional night run
@@ -32,8 +32,8 @@ Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К
   `gh pr merge --auto` waits only for the required ones.
 
 ### Known gap
-- `@moku-labs/ci` `app-deploy.yml` (v1.5.12) checks out without LFS objects, so a game's CI `build` sees
-  pointers in place of LFS art. `hello-world.md` says so; the fix belongs to `moku-labs/ci`.
+- Art in LFS needs an LFS-fetch option in `@moku-labs/ci` `app-deploy.yml` (v1.5.12 checks out without LFS
+  objects, and `build` packs the art), so it is a later step. CI reads no baseline picture, so it builds.
 
 ## 0.100.0 (2026-12-05)
 

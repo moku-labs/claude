@@ -143,7 +143,7 @@ node "${CLAUDE_PLUGIN_ROOT}/lib/check/hygiene.mjs" --root "$PWD"   # from the pr
 | Scratchpads | session folders over 1 GiB under the `claude-*` folders of the system temp roots | warn |
 | LFS pictures | linked worktrees that hold real baseline `screen*.webp` instead of LFS pointers; also `git-lfs` missing or not set up while `.gitattributes` uses LFS | warn / red |
 | Editor MCP | `moku-editor` in `disabledMcpjsonServers` of a checkout's `.claude/settings.local.json` while `.mcp.json` has it | warn |
-| Binaries | pictures, sound, fonts and archives tracked in plain git at `HEAD` | warn from 1 MiB a file or 50 MiB in all |
+| Binaries | pictures, sound, fonts and archives tracked in plain git at `HEAD`: count, total and the biggest five. Art in plain git is expected for now | info |
 
 Copy its lines into the report under `Hygiene:`. Every line only names; nothing is deleted, moved or
 written, and neither do you: a removal is the person's, by hand, after they read the line. A red disk

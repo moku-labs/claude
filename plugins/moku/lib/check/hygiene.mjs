@@ -4,7 +4,7 @@
  *
  * One concern: measure and name. Free disk, the shared native cache, per-checkout native targets left
  * from before the shared cache, session scratchpads over 1 GiB, linked worktrees that hold real LFS
- * baseline pictures, the `moku-editor` MCP server switched off, and big binaries in plain git. Nothing
+ * baseline pictures, the `moku-editor` MCP server switched off, and binaries in plain git (information). Nothing
  * here deletes, moves or writes a file: every finding names what the person may remove by hand.
  *
  * Fast by construction: no walk of the whole disk. It reads the worktrees of this repository, a depth-3
@@ -32,11 +32,8 @@ export const DISK_RED_GIB = 15;
 /** A session scratchpad folder over this is named. */
 export const SCRATCH_LIMIT_BYTES = GIB;
 
-/** A binary file in plain git at or over this is named one by one. */
+/** A binary file in plain git at or over this is counted apart. */
 export const BIG_BINARY_BYTES = MIB;
-
-/** Binary files in plain git over this in total are a warning even when each one is small. */
-const BINARY_TOTAL_WARN_BYTES = 50 * MIB;
 
 /** The longest one `du` may take before its size is said as not measured. */
 const DU_TIMEOUT_MS = 15_000;
@@ -406,20 +403,15 @@ function binaries(root) {
   if (tree === undefined) return undefined;
 
   const files = binariesInGit(tree);
-  if (files.length === 0) return { id: "binaries", level: "pass", line: "Binaries: none in plain git (pictures, sound and fonts are in LFS or absent)" };
+  if (files.length === 0) return { id: "binaries", level: "pass", line: "Binaries: none in plain git" };
 
   const total = files.reduce((sum, file) => sum + file.bytes, 0);
   const big = files.filter((file) => file.bytes >= BIG_BINARY_BYTES);
-  const level = big.length > 0 || total >= BINARY_TOTAL_WARN_BYTES ? "warn" : "info";
   return {
     id: "binaries",
-    level,
+    level: "info",
     line: `Binaries: ${files.length} binary file${files.length === 1 ? "" : "s"} in plain git, ${formatBytes(total)}${big.length > 0 ? `; ${big.length} of ${formatBytes(BIG_BINARY_BYTES)} or more` : ""}`,
     detail: files.slice(0, 5).map((file) => `${file.path} ${formatBytes(file.bytes)}`),
-    hint:
-      level === "warn"
-        ? "each new version adds its whole size to the history: list the endings in .gitattributes with filter=lfs; a game moves its old history with the moku-game reference lfs-history.md"
-        : undefined,
   };
 }
 

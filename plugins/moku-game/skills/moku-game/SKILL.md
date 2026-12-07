@@ -242,7 +242,8 @@ default is in `plugin-index.md` "Game shell". The whole shell is `docs/shell.md`
    `vitest.config.ts` (the same aliases), `biome.json`, `.oxlintrc.json` (the eleven `moku-game/*` rules),
    `lefthook.yml` (light: format and lint on commit, typecheck and keys on push), `.gitignore` with `.moku`,
    `dist-native` and the pixel run's `screen*.actual*.webp` / `screen*.diff*.webp`, and `.gitattributes`
-   that puts pictures, sound and fonts in Git LFS (`git lfs install --local`, never global).
+   that puts the baseline pictures `tests/visual/baselines/**/screen*.webp` in Git LFS (`git lfs install --local`,
+   never global); art, sound and fonts stay in plain git.
 4. Copy the body font into `shared/assets/` and its licence beside the folder.
 5. Write `config.ts`, `core/`, `shared/`, `features/`, `game.ts`, `index.ts`, `tests/`.
 6. `bun run keys`. It writes `generated/`, the dev manifest `generated/manifest.json` included; nothing typechecks before it.

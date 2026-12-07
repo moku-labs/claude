@@ -91,7 +91,7 @@ under `src/` are left alone. Stop on anything but an explicit yes.
 Run `git init "$ABSOLUTE_PROJECT_PATH"` only when `.git` is absent. Re-initializing an existing
 repository can damage its hooks.
 
-A game keeps its pictures, sound and fonts in Git LFS from the first commit (`hello-world.md` →
+A game keeps the baseline pictures of its visual tests in Git LFS from the first commit (`hello-world.md` →
 ".gitattributes and Git LFS"). Check `git lfs version` first. When it fails, stop and say how to install
 it: `brew install git-lfs` on macOS, `sudo apt install git-lfs` on Debian or Ubuntu, otherwise
 https://git-lfs.com; continue once the person has it. Then:

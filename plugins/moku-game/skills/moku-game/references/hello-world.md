@@ -144,7 +144,7 @@ Init writes the tooling files of `tooling-config.md`, current lint stack: Biome 
 | `vitest.config.ts`, `lefthook.yml` | The two below. |
 | `biome.json`, `.oxlintrc.json` | The tooling file with the edits below. |
 | `.gitignore` | The tooling file plus `.moku`, `dist-native` and the two leftovers of a failed pixel run (below). `moku-game dev` warns until `.moku/` is in it. |
-| `.gitattributes` | New: pictures, sound and fonts go to Git LFS (below). |
+| `.gitattributes` | New: the baseline pictures of the visual tests go to Git LFS (below). |
 | `bunfig.toml` | Not written. A game has none; the engine writes its own under `.moku/`. Pin with `bun add --exact`. |
 | `tsconfig.build.json`, `tsdown.config.ts` | Not written. `moku-game build` builds the game. |
 | `CLAUDE.md` | The game variant below, in "CLAUDE.md". |
@@ -315,26 +315,17 @@ without it a push leaves the LFS files behind.
 
 ## .gitattributes and Git LFS
 
-Pictures, sound and fonts live in Git LFS from the first commit. A WebP or PNG does not delta, so every
-re-recorded baseline `screen.webp` and every re-exported picture adds its whole size to the history: one
-game reached a 4.49 GiB `.git`, 3.16 GB of it the history of `screen.webp` (4 653 versions). With LFS the
-history keeps a 130-byte pointer per version, and only the files of a checkout are downloaded.
+The baseline pictures of the visual tests live in Git LFS from the first commit. A WebP does not delta,
+so every re-recorded `screen.webp` adds its whole size to the history: one game reached a 4.49 GiB `.git`,
+3.16 GB of it the history of `screen.webp` (4 653 versions). With LFS the history keeps a 130-byte pointer
+per version, and only the files of a checkout are downloaded.
 
 ```gitattributes
-# Binary files in Git LFS: they do not delta, so each version would add its whole size to the history.
-# state.json, describe.json, .fnt and the code stay in git.
-*.png filter=lfs diff=lfs merge=lfs -text
-*.webp filter=lfs diff=lfs merge=lfs -text
-*.jpg filter=lfs diff=lfs merge=lfs -text
-*.jpeg filter=lfs diff=lfs merge=lfs -text
-*.mp3 filter=lfs diff=lfs merge=lfs -text
-*.ogg filter=lfs diff=lfs merge=lfs -text
-*.wav filter=lfs diff=lfs merge=lfs -text
-*.m4a filter=lfs diff=lfs merge=lfs -text
-*.ttf filter=lfs diff=lfs merge=lfs -text
-*.otf filter=lfs diff=lfs merge=lfs -text
-*.woff filter=lfs diff=lfs merge=lfs -text
-*.woff2 filter=lfs diff=lfs merge=lfs -text
+# The baseline pictures of the visual tests in Git LFS: WebP does not delta, so each re-record would add
+# the whole picture to the history. One pattern for every variant the engine writes there (screen.webp,
+# screen.webgl.webp, the .packed forms); the actual/diff leftovers are git-ignored and never committed.
+# state.json, describe.json, the art, sound and fonts stay in plain git.
+tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text
 ```
 
 - Every machine that clones the game needs `git-lfs`. Init checks it (`git lfs version`) and runs
@@ -342,11 +333,12 @@ history keeps a 130-byte pointer per version, and only the files of a checkout a
   global `~/.gitconfig`. Without `git-lfs` init stops and says how to install it: `brew install git-lfs`
   on macOS, `sudo apt install git-lfs` on Debian or Ubuntu, otherwise https://git-lfs.com. A fresh clone
   runs `git lfs install --local` once, then `git lfs pull`.
-- A checkout without the LFS objects holds pointer files in place of the pictures: `moku-game visual`
-  refuses with a clear message (engine 0.15.255), and the pack cannot read them.
-- **CI.** The app workflow of `@moku-labs/ci` (`app-deploy.yml`, v1.5.12) checks out without LFS objects,
-  so its `build` job sees pointers in place of the art. Until that workflow can fetch them, a red CI
-  `build` on a picture is this gap, not the game: say so to the person.
+- A checkout without the LFS objects holds pointer files in place of the baselines: `moku-game visual`
+  refuses with a clear message (engine 0.15.255). CI reads no baseline picture (it runs no pixel leg), so
+  its checkout without LFS still builds.
+- **Art, sound and fonts stay in plain git for now.** The CI workflow of `@moku-labs/ci` (`app-deploy.yml`,
+  v1.5.12) checks out without LFS objects, and `build` packs the art. Moving art to LFS waits for an
+  LFS-fetch option in moku-labs/ci; it is a later step.
 - GitHub gives 10 GiB of LFS storage and 10 GiB of download a month for free. A re-recorded baseline is a
   new object, so re-record only for an intended change.
 - An existing game with pictures already in its history moves them with `references/lfs-history.md`.
@@ -500,7 +492,7 @@ play. After a change a player can see, look at it in the editor and show it, bef
 - Headless tests in `tests/integration/` and `features/<name>/__tests__/`: `*.test.ts`
 - Visual tests in `tests/visual/*.visual.ts`, listed in `tests/visual/index.ts`. The baselines in `tests/visual/baselines/` are committed; the pictures (`screen.webp`) go to Git LFS through `.gitattributes`
 - Hooks stay light: a commit formats and lints, a push typechecks and checks the keys. The whole suite, the visual tests and the build run in CI (and the night run, when there is one)
-- Git LFS holds pictures, sound and fonts. A clone needs `git-lfs`: `git lfs install --local`, then `git lfs pull`
+- Git LFS holds the baseline pictures (`tests/visual/baselines/**/screen*.webp`); art, sound and fonts stay in plain git. A clone needs `git-lfs`: `git lfs install --local`, then `git lfs pull`
 - Prepared saves in `tests/scenarios/<name>.ts`, opened with `?player=<name>`
 - 90% coverage threshold on the logic. The `.tsx` views are not counted
 ```

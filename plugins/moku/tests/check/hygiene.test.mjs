@@ -130,7 +130,8 @@ describe("hygiene: a project on disk", () => {
     assert.deepEqual(editor.detail, [join(root, ".claude", "settings.local.json")]);
 
     const binaries = byId(findings, "binaries");
-    assert.equal(binaries.level, "warn");
+    assert.equal(binaries.level, "info", "art in plain git is information, not a warning");
+    assert.equal(binaries.hint, undefined);
     assert.match(binaries.detail[0], /^art\/sky\.png 1 MiB$/);
 
     // Read-only: the leftovers are all still there
