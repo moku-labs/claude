@@ -184,18 +184,19 @@ export function pointerCommand(worktree, baselinesOnly) {
 
 /**
  * The shell line that gives a worktree its real baseline pictures back: drops its skip-smudge settings
- * (when it had them) and writes the pictures from the local LFS store.
+ * (when it had them), then `git lfs pull`: downloads the objects of baselines the worktree pulled while
+ * the smudge was skipped, and writes the pictures.
  *
  * @param {string} worktree absolute path of the linked worktree
  * @param {boolean} baselinesOnly from {@link onlyBaselinesInLfs}: whether the pointer line set skip-smudge
  * @returns {string}
  * @example
- * undoPointerCommand("/g/lane", true); // "git -C '/g/lane' config --worktree --unset filter.lfs.smudge; git -C '/g/lane' config --worktree --unset filter.lfs.process; git -C '/g/lane' lfs checkout"
+ * undoPointerCommand("/g/lane", true); // "git -C '/g/lane' config --worktree --unset filter.lfs.smudge; git -C '/g/lane' config --worktree --unset filter.lfs.process; git -C '/g/lane' lfs pull"
  */
 export function undoPointerCommand(worktree, baselinesOnly) {
   const at = quote(worktree);
   const unset = baselinesOnly ? `git -C ${at} config --worktree --unset filter.lfs.smudge; git -C ${at} config --worktree --unset filter.lfs.process; ` : "";
-  return `${unset}git -C ${at} lfs checkout`;
+  return `${unset}git -C ${at} lfs pull`;
 }
 
 /**

@@ -37,7 +37,7 @@ remote-only branch a local ref (step 4), rewrite, then delete the remote-trackin
 - Only if you also include art: a lane that skips the LFS smudge (the `pointers` line of `moku:check`)
   would turn that art into pointers after the rewrite. First run the `undo` line `moku:check` prints next
   to it in every such lane: `git -C <lane> config --worktree --unset filter.lfs.smudge; git -C <lane>
-  config --worktree --unset filter.lfs.process; git -C <lane> lfs checkout`. The same holds for moving
+  config --worktree --unset filter.lfs.process; git -C <lane> lfs pull`. The same holds for moving
   art to LFS later in any other way.
 
 ## The run

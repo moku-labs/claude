@@ -235,6 +235,40 @@ describe("hygiene: a project on disk", () => {
     assert.equal(spawnSync("git", ["-C", lane, "config", "--worktree", "--get", "filter.lfs.process"]).status, 1, "no worktree LFS setting is left");
   });
 
+  it("the undo line downloads a baseline the lane pulled while the smudge was skipped", { skip: !HAS_LFS && "git-lfs is not installed" }, () => {
+    const up = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-up-")));
+    execFileSync("git", ["init", "-q", "--bare", up]);
+    const { root, git } = repo({
+      ".gitattributes": "tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n",
+      "tests/visual/baselines/home/rest/screen.webp": noise(4096),
+    });
+    git("lfs", "install", "--local");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    git("remote", "add", "origin", up);
+    git("push", "-q", "origin", "main");
+    const lane = join(root, ".claude", "worktrees", "lane");
+    git("worktree", "add", "-q", "--detach", lane);
+    assert.equal(spawnSync("sh", ["-c", pointerCommand(lane, true)]).status, 0);
+
+    // Another clone re-records the baseline and pushes; the lane takes it with the smudge skipped
+    const other = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-other-")));
+    execFileSync("git", ["clone", "-q", up, other]);
+    const inOther = (...args) => execFileSync("git", ["-C", other, ...args], { encoding: "utf8" });
+    inOther("lfs", "install", "--local");
+    writeFileSync(join(other, "tests/visual/baselines/home/rest/screen.webp"), Buffer.from(noise(4096)).reverse());
+    inOther("commit", "-qam", "re-record");
+    inOther("push", "-q", "origin", "main");
+    const inLane = (...args) => execFileSync("git", ["-C", lane, ...args], { encoding: "utf8" });
+    inLane("fetch", "-q", "origin");
+    inLane("checkout", "-q", "--detach", "origin/main");
+    assert.match(inLane("lfs", "ls-files"), / - tests\/visual\/baselines\/home\/rest\/screen\.webp/);
+
+    assert.equal(spawnSync("sh", ["-c", undoPointerCommand(lane, true)]).status, 0);
+    assert.match(inLane("lfs", "ls-files"), / \* tests\/visual\/baselines\/home\/rest\/screen\.webp/, "lfs pull fetched the new object");
+    assert.equal(inLane("status", "--short"), "");
+  });
+
   it("skips the LFS smudge only when nothing but the baselines is in LFS", () => {
     assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n"), true);
     assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs\n*.png filter=lfs diff=lfs merge=lfs -text\n"), false);
