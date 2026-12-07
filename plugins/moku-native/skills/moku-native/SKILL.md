@@ -87,6 +87,28 @@ engine maps `config.ts` to the native config (`web.build` is `moku-game build`, 
 `@moku-labs/native` as a dev dependency and imports nothing of it. See the `moku-game:moku-game` skill,
 `references/device.md`.
 
+## On a machine several sessions share
+
+A native build writes 15–40 GB and takes the CPU for minutes. Several sessions on one Mac filled its disk
+to ENOSPC when they built at once.
+
+- **One native or phone build at a time.** Every `native build`, `moku-game native build`, `tauri`,
+  `cargo`, `gradle` or `xcodebuild` run goes through the machine's build queue when it has one (a command
+  on `PATH` such as `moku-build-turn <who> -- <build command>`: it waits for the turn and refuses when the
+  disk is low). A refusal for low disk (exit 75) means stop and tell the person; free nothing yourself.
+  With no queue, check that no other build runs (`pgrep -fl 'cargo|gradle|xcodebuild'` prints nothing)
+  before you start. Tests and lint are not builds.
+- **Build in the project, never in a scratchpad.** No native build from a session scratchpad or `/tmp`,
+  and no `CARGO_TARGET_DIR` of your own: native keeps one shared Rust cache per game in
+  `~/Library/Caches/moku-native/<game>`, and a private target is a second copy of 7–17 GB. `moku:check`
+  names scratchpads over 1 GiB and leftover `.moku/tauri*/…/target` folders.
+- **No window on the person's screen.** A host that records or measures runs without one: activation
+  policy `.prohibited` or `.accessory`, no `activate` or `makeKeyAndOrderFront`, no window or one off
+  screen. A browser runs headless, Chrome with `--use-mock-keychain --password-store=basic` so no keychain
+  dialog opens. The simulator boots headless (`xcrun simctl boot`) and is watched in Claude's simulator
+  panel; never `open -a Simulator`. A visible window (a desktop build, `native dev macos`, a headed
+  browser, Simulator.app) only on the person's word in this session.
+
 ## Framework API (@moku-labs/native v0.3.15)
 
 All five plugins are **framework defaults** — already wired. An app passes `config` and nothing else in the

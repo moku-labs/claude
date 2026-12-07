@@ -224,6 +224,11 @@ Run it when DEVICE is set, or when the change touched `native` or `system` in `c
 
 A real iPhone needs the user's signing; guide them (`device.md` → Real iPhone), never ask for credentials.
 
+The build of this leg is a native build: one at a time on the machine, through its build queue, in the
+project and never in a scratchpad or with a `CARGO_TARGET_DIR` of your own (the `moku-native` skill, "On a
+machine several sessions share"). The simulator boots headless and is watched in the simulator panel;
+Simulator.app or any other window that takes focus opens only on the person's word.
+
 To measure on a phone, build `moku-game native build android --debug` and read it in the editor's Render
 workspace, Mission control (`device.md` → "The editor on a device"). Never report a debug build as the store build.
 
@@ -285,6 +290,8 @@ moku-rails done e2e
   Play steps go out as one `browser_batch` where they can, and a shot that only proves a step landed is
   taken at `scale` 0.5.
 - `.moku/captures/`, `dist/`, `dist-e2e/` are local output.
+- Nothing takes the person's screen: browsers headless (the pixel leg's Chrome runs with a mock keychain),
+  hosts without a window, the simulator headless. A visible window only on their word in this session.
 
 ## Examples
 

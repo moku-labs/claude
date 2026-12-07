@@ -195,6 +195,20 @@ Not automated. Say so before the person expects it:
 The rails are the same as for any project: `moku-rails enter release` first, `moku-rails done release`
 last. A game has no `release:doctor`, so the station stays optional for it in every cycle.
 
+## Merging a performance or render PR
+
+`gh pr merge --auto` waits only for the **required** checks. A `perf` check (or a demos run) that is not
+required can still be running when the PR merges: that is how a perf PR once landed before its `perf`
+check had finished. A PR that changes performance or rendering merges only after every check has
+finished, `perf` included:
+
+```bash
+gh pr checks <number> --watch      # until every check is done; then read them: all green?
+gh pr merge <number> --squash      # only then; no --auto for such a PR
+```
+
+Any other PR may use `--auto`.
+
 ## Walking someone through it
 
 1. New package: run `bun run release:doctor` and read it together. Usually the two logins come first.
