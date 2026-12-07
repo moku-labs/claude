@@ -690,8 +690,9 @@ pre-commit:
 ```
 
 **App variant.** An app (and a game) is not published and has no `validate`, `test:unit` or
-`test:integration` script, so its hook runs the scripts it has. A game takes its own variant from the
-`moku-game` pack, `references/hello-world.md`. A game also differs in two pins: no `bunfig.toml` (it pins
+`test:integration` script, so its hook runs the scripts it has. A game takes its own light variant from the
+`moku-game` pack, `references/hello-world.md`: format and lint on commit, typecheck and keys on push, the slow
+runs in CI and an optional night run. A game also differs in two pins: no `bunfig.toml` (it pins
 with `bun add --exact`) and `typescript` `6.0.3`, because the editor's project index needs the
 TypeScript JS API that 7 does not have.
 

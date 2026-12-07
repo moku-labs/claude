@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { binariesInGit, diskLevel, editorMcpDisabled, formatBytes, formatHygiene, hygiene, realBaselinePictures } from "../../lib/check/hygiene.mjs";
+
+const GIB = 1024 ** 3;
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "lib", "check", "hygiene.mjs");
+const HAS_LFS = spawnSync("git", ["lfs", "version"]).status === 0;
+
+/** A git repository in a fresh temp folder, with one commit of the given files. */
+function repo(files = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-")));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), body);
+  }
+  return { root, git };
+}
+
+/** Bytes that do not compress, so `du` counts them whole. */
+function noise(bytes) {
+  const buffer = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes; i += 1) buffer[i] = (i * 2654435761) >>> 24;
+  return buffer;
+}
+
+const byId = (findings, id) => findings.find((finding) => finding.id === id);
+
+describe("hygiene: pure readings", () => {
+  it("colours free disk: green from 30 GiB, yellow under 30, red under 15", () => {
+    assert.equal(diskLevel(56 * GIB), "pass");
+    assert.equal(diskLevel(30 * GIB), "pass");
+    assert.equal(diskLevel(29.9 * GIB), "warn");
+    assert.equal(diskLevel(15 * GIB), "warn");
+    assert.equal(diskLevel(14.9 * GIB), "fail");
+  });
+
+  it("formats sizes the way a person reads them", () => {
+    assert.equal(formatBytes(1536 * 1024 ** 2), "1.5 GiB");
+    assert.equal(formatBytes(659 * 1024 ** 2), "659 MiB");
+    assert.equal(formatBytes(200), "1 KiB");
+  });
+
+  it("lists binaries in plain git, biggest first, and leaves out LFS pointers and code", () => {
+    const tree = [
+      "100644 blob 1a2b 2097152\tart/sky.png",
+      "100644 blob 3c4d 131\tart/sea.png",
+      "100644 blob 5e6f 4096\tfonts/body.woff2",
+      "100644 blob 7a8b 900000\tsrc/big.ts",
+      "040000 tree 9c0d       -\tart",
+    ].join("\n");
+    assert.deepEqual(binariesInGit(tree), [
+      { path: "art/sky.png", bytes: 2097152 },
+      { path: "fonts/body.woff2", bytes: 4096 },
+    ]);
+  });
+
+  it("names only baseline pictures that are real files, not pointers and not art", () => {
+    const listed = [
+      "2b95cf3e17 * tests/visual/baselines/home/rest/screen.webp",
+      "b1d5a6514f - tests/visual/baselines/home/tapped/screen.webp",
+      "22186f51c8 * tests/visual/baselines/home/rest/screen.webgl.webp",
+      "3c4d5e6f70 * features/home/assets/sky.webp",
+    ].join("\n");
+    assert.deepEqual(realBaselinePictures(listed), ["tests/visual/baselines/home/rest/screen.webp", "tests/visual/baselines/home/rest/screen.webgl.webp"]);
+  });
+
+  it("reads the moku-editor server as switched off only from disabledMcpjsonServers", () => {
+    assert.equal(editorMcpDisabled({ disabledMcpjsonServers: ["moku-editor"] }), true);
+    assert.equal(editorMcpDisabled({ enabledMcpjsonServers: ["moku-editor"], disabledMcpjsonServers: [] }), false);
+    assert.equal(editorMcpDisabled({}), false);
+    assert.equal(editorMcpDisabled(undefined), false);
+  });
+});
+
+describe("hygiene: a project on disk", () => {
+  it("reports red disk, leftover native targets, big scratchpads, the editor switched off and a big binary", async () => {
+    const { root, git } = repo({
+      ".mcp.json": JSON.stringify({ mcpServers: { "moku-editor": { command: "bunx", args: ["moku-editor", "mcp"] } } }),
+      ".claude/settings.local.json": JSON.stringify({ disabledMcpjsonServers: ["moku-editor"] }),
+      "art/sky.png": noise(1100 * 1024),
+      ".moku/tauri/src-tauri/target/debug/app": noise(64 * 1024),
+      ".moku/tauri-dev/target/x": "x",
+      ".moku/tauri/src-tauri/gen/android/target/x": "never reached: gen is skipped",
+      ".moku/other/target/x": "not a tauri folder",
+    });
+    git("add", "art/sky.png", ".mcp.json");
+    git("commit", "-qm", "init");
+
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-home-")));
+    mkdirSync(join(home, "Library", "Caches", "moku-native", "my-game-1a2b"), { recursive: true });
+    writeFileSync(join(home, "Library", "Caches", "moku-native", "my-game-1a2b", "Cargo.lock"), noise(8 * 1024));
+
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-tmp-")));
+    mkdirSync(join(temp, "claude-501", "-Users-a-game", "session-big"), { recursive: true });
+    mkdirSync(join(temp, "claude-501", "-Users-a-game", "session-small"), { recursive: true });
+    writeFileSync(join(temp, "claude-501", "-Users-a-game", "session-big", "blob"), noise(256 * 1024));
+    writeFileSync(join(temp, "claude-501", "-Users-a-game", "session-small", "blob"), "x");
+    mkdirSync(join(temp, "not-claude", "a", "b"), { recursive: true });
+    writeFileSync(join(temp, "not-claude", "a", "b", "blob"), noise(256 * 1024));
+
+    const findings = await hygiene({ root, home, tempRoots: [temp], freeBytes: 10 * GIB, scratchLimit: 128 * 1024 });
+
+    assert.equal(byId(findings, "disk").level, "fail");
+    assert.match(byId(findings, "disk").line, /10\.0 GiB free/);
+
+    const cache = byId(findings, "native-cache");
+    assert.equal(cache.level, "info");
+    assert.match(cache.line, /~\/Library\/Caches\/moku-native/);
+    assert.match(cache.detail[0], /^my-game-1a2b /);
+
+    const targets = byId(findings, "native-targets");
+    assert.equal(targets.level, "warn");
+    assert.deepEqual(targets.detail.map((line) => line.split(" ")[0]).sort(), [join(root, ".moku", "tauri", "src-tauri", "target"), join(root, ".moku", "tauri-dev", "target")].sort());
+
+    const scratch = byId(findings, "scratchpads");
+    assert.equal(scratch.level, "warn");
+    assert.equal(scratch.detail.length, 1);
+    assert.match(scratch.detail[0], /session-big /);
+
+    const editor = byId(findings, "editor-mcp");
+    assert.equal(editor.level, "warn");
+    assert.deepEqual(editor.detail, [join(root, ".claude", "settings.local.json")]);
+
+    const binaries = byId(findings, "binaries");
+    assert.equal(binaries.level, "warn");
+    assert.match(binaries.detail[0], /^art\/sky\.png 1 MiB$/);
+
+    // Read-only: the leftovers are all still there
+    assert.deepEqual(readdirSync(join(root, ".moku")).sort(), ["other", "tauri", "tauri-dev"]);
+    assert.deepEqual(readdirSync(join(temp, "claude-501", "-Users-a-game")).sort(), ["session-big", "session-small"]);
+  });
+
+  it("is quiet on a clean project: green disk, no cache line, no targets, no scratchpads, no editor line", async () => {
+    const { root, git } = repo({ "index.ts": "export {};\n" });
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-home-")));
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-tmp-")));
+
+    const findings = await hygiene({ root, home, tempRoots: [temp], freeBytes: 80 * GIB });
+
+    assert.deepEqual(
+      findings.map((finding) => [finding.id, finding.level]),
+      [
+        ["disk", "pass"],
+        ["native-targets", "pass"],
+        ["binaries", "pass"],
+      ],
+    );
+    assert.equal(formatHygiene(findings)[0], "Machine hygiene (read-only: nothing was deleted)");
+  });
+
+  it("names a linked worktree that holds real LFS baseline pictures, and not the main checkout", { skip: !HAS_LFS && "git-lfs is not installed" }, async () => {
+    const { root, git } = repo({
+      ".gitattributes": "*.webp filter=lfs diff=lfs merge=lfs -text\n",
+      "tests/visual/baselines/home/rest/screen.webp": noise(4096),
+    });
+    git("lfs", "install", "--local");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    const lane = join(root, ".claude", "worktrees", "lane");
+    git("worktree", "add", "-q", "--detach", lane);
+
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-home-")));
+    const findings = await hygiene({ root, home, tempRoots: [], freeBytes: 80 * GIB });
+
+    const pictures = byId(findings, "lfs-worktrees");
+    assert.equal(pictures.level, "warn");
+    assert.deepEqual(pictures.detail, [`${lane} 1 pictures, 4 KiB`]);
+    assert.equal(byId(findings, "binaries").level, "pass", "a picture in LFS is no binary in plain git");
+  });
+
+  it("says when .gitattributes uses LFS and the repository has no LFS filters", { skip: !HAS_LFS && "git-lfs is not installed" }, async () => {
+    const { root } = repo({ ".gitattributes": "*.webp filter=lfs diff=lfs merge=lfs -text\n" });
+    const findings = await hygiene({ root, home: root, tempRoots: [], freeBytes: 80 * GIB });
+    const lfs = byId(findings, "git-lfs");
+    assert.equal(lfs.level, "warn");
+    assert.equal(lfs.hint, "git lfs install --local");
+  });
+
+  it("runs as a script and prints the report, or JSON with --json", () => {
+    const { root } = repo();
+    const text = execFileSync("node", [SCRIPT, "--root", root], { encoding: "utf8" });
+    assert.match(text, /^Machine hygiene \(read-only: nothing was deleted\)\n\[(PASS|WARN|FAIL)\] Disk: /);
+    const json = JSON.parse(execFileSync("node", [SCRIPT, "--root", root, "--json"], { encoding: "utf8" }));
+    assert.equal(json[0].id, "disk");
+  });
+});
