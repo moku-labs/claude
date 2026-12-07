@@ -10,10 +10,12 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
   main gained since the change was opened, and `close` / `check tests` ran out of time with no failing test
   (seen twice in a game repo, 15–30 min per close). Now, when HEAD contains a main ref whose merge-base with
   HEAD is newer than the start commit, the related tests count from that merge-base; otherwise from the start
-  commit as before (on main itself, no main ref, main not merged, or main already holding all of HEAD). The
-  main ref is the default branch `moku-rails status` already reads (`origin/HEAD`, else `main`, else
-  `master`), tried as `origin/<branch>` and `<branch>`. The line names the base:
-  `since abc1234 (merge-base with main)`.
+  commit as before: no main ref, main not merged, a rebased branch, or a merge-base that reaches one of the
+  lane's own commits (its first-parent line since the start: on main itself, a commit pushed to main from a
+  detached HEAD, a mid-change PR merged into main and merged back). The main ref is the default branch
+  `moku-rails status` already reads (where `origin/HEAD` points; without it `main`, or `master` only when
+  origin has `master` and no `main`), tried as `origin/<branch>` and `<branch>`, the newer winning. The line
+  names the base: `since abc1234 (merge-base with origin/main)`.
 
 ## 0.100.0 (2026-12-05)
 

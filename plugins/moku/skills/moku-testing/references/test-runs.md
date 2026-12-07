@@ -88,8 +88,9 @@ runs the whole script that is zero extra runs; without one it is one run for all
    `lint` scripts (each when it exists), then `vitest run --changed <startCommit>`: the tests Vitest relates
    to everything that changed since the change was opened, committed or not. Once the branch has merged a
    main that moved on since the open, the base is the merge-base with main instead (the default branch, as
-   `origin/<branch>` or `<branch>`), so what main brought in is not counted; the line then says
-   `since <hash> (merge-base with main)`. A red step refuses. The run
+   `origin/<branch>` or `<branch>`), so what main brought in is not counted; the line then names the ref,
+   `since <hash> (merge-base with origin/main)` or `(merge-base with main)`. A merge-base that reaches one of
+   the lane's own commits, or a rebased branch, keeps the start commit. A red step refuses. The run
    goes to the log as a part (`subset`), so it never stands for the whole script. It falls back to the
    whole script, and says why, when no test is related, when the output has no totals, when the test
    script is not one `vitest run`, or when the change has no start commit. The whole script then runs once

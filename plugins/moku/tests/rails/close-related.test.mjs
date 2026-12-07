@@ -390,6 +390,78 @@ describe("closeTests: related after main is merged into the change's branch", ()
     assert.equal(relatedBase(root, start)?.commit, start);
   });
 
+  it("keeps the start commit when a detached HEAD pushed its first commit to main, then made a second", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-base-")));
+    git(root, "init", "-q", "-b", "main");
+    writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "init");
+    const start = git(root, "rev-parse", "HEAD");
+    git(root, "checkout", "-q", "--detach");
+    writeFileSync(join(root, "c1.ts"), "export const c1 = 1;\n");
+    git(root, "add", "c1.ts");
+    git(root, "commit", "-q", "-m", "c1");
+    git(root, "update-ref", "refs/heads/main", "HEAD");
+    writeFileSync(join(root, "c2.ts"), "export const c2 = 1;\n");
+    git(root, "add", "c2.ts");
+    git(root, "commit", "-q", "-m", "c2");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("keeps the start commit when a lane commit was merged into main --no-ff and the lane merged main back", () => {
+    const { root, start } = lane();
+    git(root, "checkout", "-q", "main");
+    writeFileSync(join(root, "main.ts"), "export const main = 1;\n");
+    git(root, "add", "main.ts");
+    git(root, "commit", "-q", "-m", "main moves on");
+    git(root, "merge", "-q", "--no-ff", "--no-edit", "lane");
+    git(root, "checkout", "-q", "lane");
+    git(root, "merge", "-q", "--no-edit", "main");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("takes origin/main when it is newer than a stale local main", () => {
+    const { root, start } = lane();
+    const local = mergeMain(root);
+    git(root, "checkout", "-q", "--detach", "main");
+    writeFileSync(join(root, "remote.ts"), "export const remote = 1;\n");
+    git(root, "add", "remote.ts");
+    git(root, "commit", "-q", "-m", "origin moves on");
+    const remote = git(root, "rev-parse", "HEAD");
+    git(root, "update-ref", "refs/remotes/origin/main", remote);
+    git(root, "checkout", "-q", "lane");
+    git(root, "merge", "-q", "--no-edit", "origin/main");
+
+    assert.notEqual(local, remote);
+    assert.deepEqual(relatedBase(root, start), { commit: remote, since: `${remote.slice(0, 7)} (merge-base with origin/main)` });
+  });
+
+  it("keeps the start commit when main fully contains the lane's branch", () => {
+    const { root, start } = lane();
+    git(root, "checkout", "-q", "main");
+    writeFileSync(join(root, "main.ts"), "export const main = 1;\n");
+    git(root, "add", "main.ts");
+    git(root, "commit", "-q", "-m", "main moves on");
+    git(root, "merge", "-q", "--no-ff", "--no-edit", "lane");
+    git(root, "checkout", "-q", "lane");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("keeps the start commit after the lane was rebased onto a newer main", () => {
+    const { root, start } = lane();
+    git(root, "checkout", "-q", "main");
+    writeFileSync(join(root, "main.ts"), "export const main = 1;\n");
+    git(root, "add", "main.ts");
+    git(root, "commit", "-q", "-m", "main moves on");
+    git(root, "checkout", "-q", "lane");
+    git(root, "rebase", "-q", "main");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
   it("has no base when the start commit names no commit", () => {
     const { root } = lane();
 

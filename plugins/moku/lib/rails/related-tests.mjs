@@ -125,8 +125,13 @@ export function relatedCheck(root, change, options = {}) {
  * branch; the diff from the start commit then holds everything main gained since the change was opened, and
  * Vitest relates nearly the whole suite to it. So when HEAD contains a main ref whose merge-base with HEAD is
  * newer than the start commit (the start commit is its ancestor and not itself), the base is that merge-base.
- * Otherwise it stays the start commit: on the main branch itself, with no main ref here, with main not merged
- * since the open, or when main already holds all of HEAD (its own commits could not be told apart).
+ * Otherwise it stays the start commit: with no main ref here, with main not merged since the open, after a
+ * rebase (the start commit is no longer an ancestor), or when main already holds one of the lane's own commits.
+ *
+ * The lane's own commits are its first-parent line from the start commit to HEAD. A merge-base that reaches
+ * any of them (the lane is main itself, a commit pushed to main from a detached HEAD, a mid-change PR merged
+ * into main and merged back, a branch main fully contains) would drop that commit's files from `--changed`,
+ * so it is refused.
  *
  * The main ref is the default branch `moku-rails status` reads CI on, as `origin/<branch>` and `<branch>`;
  * of two usable ones the newer counts.
@@ -143,20 +148,32 @@ export function relatedBase(root, startCommit) {
   if (!start) return undefined;
   const fromStart = { commit: start, since: start.slice(0, 7) };
 
-  const head = commitOf(root, "HEAD");
   const branch = defaultBranch(root);
-  if (!head || gitLine(root, "symbolic-ref", "--quiet", "--short", "HEAD") === branch) return fromStart;
+  const own = gitLine(root, "rev-list", "--first-parent", `${start}..HEAD`).split("\n").filter(Boolean);
 
   /** @type {{ ref: string, base: string } | undefined} */
   let best;
   for (const ref of [`origin/${branch}`, branch]) {
     if (!commitOf(root, ref)) continue;
     const base = gitLine(root, "merge-base", "HEAD", ref);
-    if (!base || base === start || base === head || !isAncestor(root, start, base)) continue;
+    if (!base || base === start || !isAncestor(root, start, base) || reachesAny(root, start, base, own)) continue;
     if (!best || isAncestor(root, best.base, base)) best = { ref, base };
   }
 
   return best ? { commit: best.base, since: `${best.base.slice(0, 7)} (merge-base with ${best.ref})` } : fromStart;
+}
+
+/**
+ * @param {string} root
+ * @param {string} start
+ * @param {string} base
+ * @param {string[]} commits
+ * @returns {boolean} whether `base` reaches one of `commits` (counting `base` itself)
+ */
+function reachesAny(root, start, base, commits) {
+  if (commits.length === 0) return false;
+  const reached = new Set(gitLine(root, "rev-list", `${start}..${base}`).split("\n"));
+  return commits.some((commit) => reached.has(commit));
 }
 
 /**
