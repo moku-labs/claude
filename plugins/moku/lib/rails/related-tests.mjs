@@ -125,13 +125,15 @@ export function relatedCheck(root, change, options = {}) {
  * branch; the diff from the start commit then holds everything main gained since the change was opened, and
  * Vitest relates nearly the whole suite to it. So when HEAD contains a main ref whose merge-base with HEAD is
  * newer than the start commit (the start commit is its ancestor and not itself), the base is that merge-base.
- * Otherwise it stays the start commit: with no main ref here, with main not merged since the open, after a
- * rebase (the start commit is no longer an ancestor), or when main already holds one of the lane's own commits.
+ * Otherwise it stays the start commit: with no main ref here, with main not merged since the open, when main
+ * already holds one of the lane's own commits, or when git cannot list the commits to check that (fail closed).
  *
  * The lane's own commits are its first-parent line from the start commit to HEAD. A merge-base that reaches
  * any of them (the lane is main itself, a commit pushed to main from a detached HEAD, a mid-change PR merged
  * into main and merged back, a branch main fully contains) would drop that commit's files from `--changed`,
- * so it is refused.
+ * so it is refused. A rebase onto main, or a fast-forward merge of main, puts main's commits on that line, so
+ * it is refused there too and the start commit stays: only a real merge (`git merge --no-ff origin/main`)
+ * gets the narrower base.
  *
  * The main ref is the default branch `moku-rails status` reads CI on, as `origin/<branch>` and `<branch>`;
  * of two usable ones the newer counts.
@@ -149,13 +151,14 @@ export function relatedBase(root, startCommit) {
   const fromStart = { commit: start, since: start.slice(0, 7) };
 
   const branch = defaultBranch(root);
-  const own = gitLine(root, "rev-list", "--first-parent", `${start}..HEAD`).split("\n").filter(Boolean);
+  const own = gitList(root, "rev-list", "--first-parent", `${start}..HEAD`);
+  if (!own) return fromStart;
 
   /** @type {{ ref: string, base: string } | undefined} */
   let best;
   for (const ref of [`origin/${branch}`, branch]) {
     if (!commitOf(root, ref)) continue;
-    const base = gitLine(root, "merge-base", "HEAD", ref);
+    const base = gitList(root, "merge-base", "HEAD", ref)?.[0];
     if (!base || base === start || !isAncestor(root, start, base) || reachesAny(root, start, base, own)) continue;
     if (!best || isAncestor(root, best.base, base)) best = { ref, base };
   }
@@ -168,12 +171,15 @@ export function relatedBase(root, startCommit) {
  * @param {string} start
  * @param {string} base
  * @param {string[]} commits
- * @returns {boolean} whether `base` reaches one of `commits` (counting `base` itself)
+ * @returns {boolean} whether `base` reaches one of `commits` (counting `base` itself); true when git cannot say
  */
 function reachesAny(root, start, base, commits) {
   if (commits.length === 0) return false;
-  const reached = new Set(gitLine(root, "rev-list", `${start}..${base}`).split("\n"));
-  return commits.some((commit) => reached.has(commit));
+  const reached = gitList(root, "rev-list", `${start}..${base}`);
+  if (!reached) return true;
+
+  const set = new Set(reached);
+  return commits.some((commit) => set.has(commit));
 }
 
 /**
@@ -189,13 +195,13 @@ function isAncestor(root, older, newer) {
 /**
  * @param {string} root
  * @param {...string} args
- * @returns {string} the trimmed output of one git command, or "" when it fails
+ * @returns {string[] | undefined} the non-empty output lines of one git command, or undefined when it fails
  */
-function gitLine(root, ...args) {
+function gitList(root, ...args) {
   try {
-    return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: SCRIPT_MAX_BUFFER }).split("\n").map((line) => line.trim()).filter(Boolean);
   } catch {
-    return "";
+    return undefined;
   }
 }
 

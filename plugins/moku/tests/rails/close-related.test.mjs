@@ -462,6 +462,42 @@ describe("closeTests: related after main is merged into the change's branch", ()
     assert.equal(relatedBase(root, start)?.commit, start);
   });
 
+  it("keeps the start commit after a fast-forward merge of main before the lane's first commit (the known limit)", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-base-")));
+    git(root, "init", "-q", "-b", "main");
+    writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "init");
+    const start = git(root, "rev-parse", "HEAD");
+    git(root, "branch", "lane");
+    writeFileSync(join(root, "main.ts"), "export const main = 1;\n");
+    git(root, "add", "main.ts");
+    git(root, "commit", "-q", "-m", "main moves on");
+    git(root, "checkout", "-q", "lane");
+    git(root, "merge", "-q", "--ff-only", "main");
+    writeFileSync(join(root, "lane.ts"), "export const lane = 1;\n");
+    git(root, "add", "lane.ts");
+    git(root, "commit", "-q", "-m", "lane");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("keeps the start commit when git cannot list the commits to check (fail closed)", () => {
+    const { root, start } = lane();
+    mergeMain(root);
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const bin = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-git-")));
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "$1" = "rev-list" ] && exit 1\nexec ${JSON.stringify(realGit)} "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      assert.equal(relatedBase(root, start)?.commit, start);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
   it("has no base when the start commit names no commit", () => {
     const { root } = lane();
 

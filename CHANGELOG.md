@@ -15,7 +15,11 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
   detached HEAD, a mid-change PR merged into main and merged back). The main ref is the default branch
   `moku-rails status` already reads (where `origin/HEAD` points; without it `main`, or `master` only when
   origin has `master` and no `main`), tried as `origin/<branch>` and `<branch>`, the newer winning. The line
-  names the base: `since abc1234 (merge-base with origin/main)`.
+  names the base: `since abc1234 (merge-base with origin/main)`. If git cannot list the commits to check,
+  the start commit stays.
+  - *Limit:* a rebase onto main, or a fast-forward merge of main at any point (even before the lane's first
+    commit), puts main's commits on the lane's own line, so the start commit stays and the long run can come
+    back. Bring main in with `git merge --no-ff origin/main`.
 
 ## 0.100.0 (2026-12-05)
 
