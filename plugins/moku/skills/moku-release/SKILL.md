@@ -204,7 +204,7 @@ finished, `perf` included:
 
 ```bash
 gh pr checks <number> --watch      # until every check is done; then read them: all green?
-gh pr merge <number> --squash      # only then; no --auto for such a PR
+gh pr merge <number> --squash      # only then (the repo's merge method), no --auto for such a PR
 ```
 
 Any other PR may use `--auto`.
