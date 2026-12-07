@@ -1,12 +1,21 @@
-# Moving a game's picture history into Git LFS
+# Moving a game's baseline-picture history into Git LFS
 
-For a game whose baselines and art were committed to plain git before `.gitattributes` put them in LFS.
-A new game from `hello-world.md` starts in LFS and never needs this. The rewrite changes every commit
-hash, so it is a decision for the person, taken once, with every session of the game paused.
+For a game whose visual-test baselines (`tests/visual/baselines/**/screen*.webp`) were committed to plain
+git before `.gitattributes` put them in LFS. A new game from `hello-world.md` starts that way and never
+needs this. Art, sound and fonts stay in plain git, as in the scaffold: CI's checkout fetches no LFS
+objects yet.
 
-Measured on one game (rehearsal on a throwaway bare clone, 2026-12-07): `.git` packs 4.49 GiB → 347 MiB.
-`git lfs migrate import` took 145 s for 2 205 commits on 261 refs, `git gc --prune=now` 478 s. 10 486
-objects (4.2 GB) moved to LFS: the baselines and, in that game, its art too.
+> **This is a history rewrite with a force-push.** Every commit hash changes. Every other clone (other
+> machines, teammates, CI caches) must re-clone or hard-reset to the rewritten branches afterwards. If
+> any of them pushes an old branch, the old pictures come back into the history. It is the person's
+> decision, taken once, with every session of the game paused.
+
+What to expect:
+- **Measured, in a rehearsal that also moved the art** (on a throwaway bare clone, 2026-12-07): `.git`
+  packs 4.51 GiB → 347 MiB. `git lfs migrate import` took 145 s for 2 205 commits on 261 refs,
+  `git gc --prune=now` 478 s.
+- **Baselines only, estimate, not measured:** that game's `screen.webp` history was 3.16 GB of the pack,
+  so the pack would end near 1.5 GB.
 
 ## The trap: `refs/remotes`
 
@@ -22,24 +31,31 @@ remote-only branch a local ref (step 4), rewrite, then delete the remote-trackin
   clean `git status`.
 - `git-lfs` is installed and `git lfs install --local` ran in the game.
 - Free disk: at least the size of `.git` three times over (a bundle, the LFS objects and the gc).
-- A tool that reads pictures through `git show` breaks; one that reads files from disk does not. A lane
-  script that sets skip-smudge filters for the whole worktree turns the art into pointers after the
-  rewrite: fix it first.
+- Every other clone is listed (machines, teammates, CI with a cached checkout): each must re-clone or
+  hard-reset after step 9.
+- A tool that reads baseline pictures through `git show` breaks; one that reads files from disk does not.
+- Only if you also include art: a lane script that sets skip-smudge LFS filters for a whole worktree
+  would turn that art into pointers after the rewrite. Fix it first.
 
 ## The run
 
 Run it in the main checkout. Nothing leaves the machine before step 9.
 
-1. **List.** `git worktree list` and
-   `git for-each-ref --format='%(refname:short) %(objectname:short)' refs/heads > ~/backup/<game>-refs-before.txt`.
-2. **Backup**, kept until the person says it can go:
+1. **List:**
    ```sh
    mkdir -p ~/backup
+   git worktree list
+   git for-each-ref --format='%(refname:short) %(objectname:short)' refs/heads > ~/backup/<game>-refs-before.txt
+   ```
+2. **Backup**, kept until the person says it can go:
+   ```sh
    git bundle create ~/backup/<game>-pre-lfs.bundle --all
    git bundle verify ~/backup/<game>-pre-lfs.bundle
    ```
-3. **Detached worktrees out of the way.** A worktree on a detached old commit keeps the old history
-   alive. Remove only one that is re-made by a script (a night checkout), with `git worktree remove`.
+3. **Detached worktrees.** Every worktree on a detached HEAD pins the old history and keeps the old
+   pictures alive through the gc. Put each one on a branch (`git -C <worktree> switch -c <name>`), so the
+   rewrite carries it, or remove it (`git worktree remove <worktree>`) when a script re-makes it, such as
+   a night checkout.
 4. **Remote-only branches made local:**
    ```sh
    git fetch origin
@@ -55,15 +71,14 @@ Run it in the main checkout. Nothing leaves the machine before step 9.
      --include="tests/visual/baselines/**/screen*.webp" \
      --object-map=.planning/lfs-object-map.csv
    ```
-   The object map translates old commit hashes in notes and reports. The baselines are what a new game
-   keeps in LFS. Art, sound and fonts (`*.png,*.webp,*.mp3,…`; the measured game took those too) belong in
-   the list only for a game whose CI fetches LFS objects: `@moku-labs/ci` does not yet, and its `build`
-   packs the art.
+   The object map translates old commit hashes in notes and reports. Art, sound and fonts
+   (`*.png,*.webp,*.mp3,…`, as the rehearsal did) belong in the list only for a game whose CI fetches LFS
+   objects: `@moku-labs/ci` does not yet, and its `build` packs the art.
 6. **Check** before anything is deleted:
    - main's tree outside the LFS paths and `.gitattributes` equals the old main from the bundle;
    - each LFS pointer's oid equals the sha256 of the old bytes;
    - `git lfs fsck` and `git fsck --connectivity-only` pass;
-   - `bun run keys --check`, `bun run typecheck`, `bun run test:visual` and `bun run pack` are green.
+   - `bun run keys --check`, `bun run typecheck`, `bun run test:visual` and `bun run build` are green.
 7. **Drop the remote-tracking refs and shrink:**
    ```sh
    for r in $(git for-each-ref --format='%(refname)' refs/remotes); do git update-ref -d "$r"; done
@@ -73,7 +88,7 @@ Run it in the main checkout. Nothing leaves the machine before step 9.
    `git count-objects -vH` shows the new `size-pack`.
 8. **Each other worktree** with committed work: `git reset --hard` (the branch now points at the
    rewritten commit with the same content), then `git merge main`.
-9. **Push, only on the person's word at that moment:**
+9. **Force-push, only on the person's word at that moment:**
    ```sh
    git lfs push --all origin
    git push --force origin main <the branches already on the remote>
@@ -82,6 +97,9 @@ Run it in the main checkout. Nothing leaves the machine before step 9.
    ```
    Never push branches that were never on the remote. Pull requests keep their old refs on GitHub's side
    until GitHub's own gc; that counts against the repository size, not against LFS.
+10. **Every other clone, at once:** re-clone, or `git fetch origin && git reset --hard origin/<branch>` on
+    each branch it keeps, then delete its old local branches. A CI cache of the checkout is cleared. Until
+    then nobody pushes from an old clone: one push of an old branch brings the old pictures back.
 
 ## Undo
 

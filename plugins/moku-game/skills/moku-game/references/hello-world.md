@@ -322,8 +322,9 @@ per version, and only the files of a checkout are downloaded.
 
 ```gitattributes
 # The baseline pictures of the visual tests in Git LFS: WebP does not delta, so each re-record would add
-# the whole picture to the history. One pattern for every variant the engine writes there (screen.webp,
-# screen.webgl.webp, the .packed forms); the actual/diff leftovers are git-ignored and never committed.
+# the whole picture to the history. One pattern for every baseline variant the engine writes there
+# (screen.webp, screen.webgl.webp); the actual/diff leftovers, the .packed ones included, are git-ignored
+# and never committed.
 # state.json, describe.json, the art, sound and fonts stay in plain git.
 tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text
 ```

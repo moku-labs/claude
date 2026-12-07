@@ -141,7 +141,7 @@ node "${CLAUDE_PLUGIN_ROOT}/lib/check/hygiene.mjs" --root "$PWD"   # from the pr
 | Native cache | `~/Library/Caches/moku-native`, per game, when it exists | info |
 | Native targets | `target` folders under `.moku/tauri*` of every worktree of the repository: left from before the shared native cache | warn |
 | Scratchpads | session folders over 1 GiB under the `claude-*` folders of the system temp roots | warn |
-| LFS pictures | linked worktrees that hold real baseline `screen*.webp` instead of LFS pointers; also `git-lfs` missing or not set up while `.gitattributes` uses LFS | warn / red |
+| LFS pictures | linked worktrees that hold real baseline `screen*.webp` instead of LFS pointers, each with the line that makes it keep pointers (the main checkout and a `*-night` checkout need the pictures and are left out); also `git-lfs` missing or not set up while `.gitattributes` uses LFS | info; warn / red for git-lfs |
 | Editor MCP | `moku-editor` in `disabledMcpjsonServers` of a checkout's `.claude/settings.local.json` while `.mcp.json` has it | warn |
 | Binaries | pictures, sound, fonts and archives tracked in plain git at `HEAD`: count, total and the biggest five. Art in plain git is expected for now | info |
 

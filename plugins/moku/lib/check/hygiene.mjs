@@ -11,7 +11,8 @@
  * walk under each `.moku/tauri*`, the `claude-*` folders of the system temp roots, and the native cache;
  * every `du` runs in parallel with a time limit.
  *
- * Run: `node lib/check/hygiene.mjs [--root <dir>] [--json]`. Exit 0 always: it is a report, not a gate.
+ * Run: `node lib/check/hygiene.mjs [--root <dir>] [--temp-root <dir>]... [--json]`. `--temp-root` replaces the
+ * system temp roots searched for `claude-*` folders (tests). Exit 0 always: it is a report, not a gate.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -46,6 +47,12 @@ const BINARY = /\.(png|webp|jpe?g|gif|avif|mp3|ogg|wav|m4a|aac|flac|mp4|webm|mov
 
 /** A baseline picture of a visual test, which a lane that runs no pixel leg does not need. */
 const BASELINE_PICTURE = /^screen.*\.webp$/;
+
+/** The baseline pictures as the scaffold's `.gitattributes` names them. */
+const BASELINE_PATTERN = "tests/visual/baselines/**/screen*.webp";
+
+/** A worktree that runs the pixel leg and keeps its pictures: the night checkout (`<game>-night`). */
+const KEEPS_PICTURES = /-night$/;
 
 /** Folders the native target walk never enters. */
 const WALK_SKIP = new Set(["node_modules", "gen", ".git", "dist", "target"]);
@@ -132,6 +139,39 @@ export function realBaselinePictures(lfsFiles) {
     if (match && BASELINE_PICTURE.test(basename(match[1]))) paths.push(match[1]);
   }
   return paths;
+}
+
+/**
+ * Whether every LFS line of a `.gitattributes` is under the visual-test baselines, so skipping the LFS
+ * smudge in a worktree turns only baseline pictures into pointers.
+ *
+ * @param {string} attributes the text of `.gitattributes`
+ * @returns {boolean}
+ * @example
+ * onlyBaselinesInLfs("tests/visual/baselines/**\/screen*.webp filter=lfs diff=lfs merge=lfs -text\n"); // true
+ */
+export function onlyBaselinesInLfs(attributes) {
+  const lfs = attributes.split("\n").filter((line) => /\bfilter=lfs\b/.test(line) && !line.trimStart().startsWith("#"));
+  return lfs.length > 0 && lfs.every((line) => line.trimStart().startsWith("tests/visual/baselines/"));
+}
+
+/**
+ * The shell line that turns the baseline pictures of one worktree into LFS pointers, for the person to
+ * run. With only the baselines in LFS it also sets the LFS smudge to skip in that worktree alone, so a
+ * later checkout writes pointers too; with art in LFS it does not, since the skip would empty the art.
+ *
+ * @param {string} worktree absolute path of the linked worktree
+ * @param {boolean} baselinesOnly from {@link onlyBaselinesInLfs}
+ * @returns {string}
+ * @example
+ * pointerCommand("/g/.claude/worktrees/lane", false); // "git -C '/g/.claude/worktrees/lane' ls-files -z -- 'tests/visual/baselines/**\/screen*.webp' | xargs -0 -n1 sh -c 'git -C \"$0\" cat-file blob \":$1\" > \"$0/$1\"' '/g/.claude/worktrees/lane' && git -C '/g/.claude/worktrees/lane' add -- tests/visual/baselines"
+ */
+export function pointerCommand(worktree, baselinesOnly) {
+  const at = `'${worktree.replaceAll("'", "'\\''")}'`;
+  const pointers = `git -C ${at} ls-files -z -- '${BASELINE_PATTERN}' | xargs -0 -n1 sh -c 'git -C "$0" cat-file blob ":$1" > "$0/$1"' ${at} && git -C ${at} add -- tests/visual/baselines`;
+  if (!baselinesOnly) return pointers;
+  const skip = `git -C ${at} config extensions.worktreeConfig true && git -C ${at} config --worktree filter.lfs.smudge "git-lfs smudge --skip -- %f" && git -C ${at} config --worktree filter.lfs.process "git-lfs filter-process --skip"`;
+  return `${skip} && ${pointers}`;
 }
 
 /**
@@ -327,8 +367,9 @@ async function scratchpads(tempRoots, limit) {
 }
 
 /**
- * Linked worktrees that hold real LFS baseline pictures. A lane runs no pixel leg, so pointers do;
- * the main checkout keeps the pictures. Also says when `.gitattributes` uses LFS and `git-lfs` is
+ * Linked worktrees that hold real LFS baseline pictures, as information: a lane runs no pixel leg, so
+ * pointers do. The main checkout and a night checkout (`*-night`) keep the pictures and are not named.
+ * Also says when `.gitattributes` uses LFS and `git-lfs` is
  * missing or not set up.
  *
  * @param {string} root
@@ -346,7 +387,8 @@ async function lfsWorktrees(root, checkouts) {
     return [{ id: "git-lfs", level: "warn", line: "Git LFS: installed, but its filters are not set up in this repository", hint: "git lfs install --local" }];
   }
 
-  const lanes = checkouts.slice(1);
+  const lanes = checkouts.slice(1).filter((checkout) => !KEEPS_PICTURES.test(checkout));
+  const baselinesOnly = onlyBaselinesInLfs(attributes);
   const rows = [];
   for (const lane of lanes) {
     const pictures = realBaselinePictures(run("git", ["lfs", "ls-files"], lane) ?? "");
@@ -361,10 +403,12 @@ async function lfsWorktrees(root, checkouts) {
   return [
     {
       id: "lfs-worktrees",
-      level: "warn",
+      level: "info",
       line: `LFS pictures: ${rows.length === 1 ? "1 linked worktree holds" : `${rows.length} linked worktrees hold`} real baseline pictures, ${formatBytes(total)} in all`,
-      detail: rows.map((row) => `${row.lane} ${row.count} pictures, ${formatBytes(row.bytes)}`),
-      hint: "a lane runs no pixel leg and needs only the pointers; the main checkout keeps the pictures",
+      detail: rows.flatMap((row) => [`${row.lane} ${row.count} pictures, ${formatBytes(row.bytes)}`, `  pointers: ${pointerCommand(row.lane, baselinesOnly)}`]),
+      hint: baselinesOnly
+        ? "a lane runs no pixel leg and needs only pointers; the line under each worktree makes it keep pointers from now on (only the baselines are in LFS, so the art stays real)"
+        : "a lane runs no pixel leg and needs only pointers; the line under each worktree writes them, and a later checkout that changes a baseline writes that picture again (art is in LFS too, so no skip-smudge)",
     },
   ];
 }
@@ -580,6 +624,7 @@ if (process.argv[1] && realOrSame(process.argv[1]) === realOrSame(fileURLToPath(
   const argv = process.argv.slice(2);
   const at = argv.indexOf("--root");
   const root = at >= 0 ? argv[at + 1] : undefined;
-  const findings = await hygiene(root ? { root } : {});
+  const tempRoots = argv.flatMap((arg, i) => (arg === "--temp-root" && argv[i + 1] ? [argv[i + 1]] : []));
+  const findings = await hygiene({ ...(root ? { root } : {}), ...(tempRoots.length > 0 ? { tempRoots } : {}) });
   console.log(argv.includes("--json") ? JSON.stringify(findings, null, 2) : formatHygiene(findings).join("\n"));
 }

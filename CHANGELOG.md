@@ -11,12 +11,14 @@ Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К
 - **`moku:check` Check 8, machine hygiene** (`lib/check/hygiene.mjs`, read-only, a few seconds, no walk of the
   whole disk): free disk (yellow under 30 GiB, red under 15), the size of `~/Library/Caches/moku-native` per
   game, per-checkout `.moku/tauri*/…/target` leftovers in every worktree, session scratchpads over 1 GiB under
-  the `claude-*` temp folders, linked worktrees holding real LFS baseline pictures instead of pointers,
+  the `claude-*` temp folders, linked worktrees holding real LFS baseline pictures instead of pointers (information, with the line that
+  makes the worktree keep pointers; the main and `*-night` checkouts are left out),
   `git-lfs` missing or not set up while `.gitattributes` uses LFS, `moku-editor` in `disabledMcpjsonServers`,
   and binary files in plain git at `HEAD` (information only). It names; it never deletes.
 - **`lfs-history.md`** in the `moku-game` skill: moving an existing game's picture history into Git LFS with
   `git lfs migrate import`, with the trap found in the rehearsal: `--everything` leaves `refs/remotes`, which
-  kept 2.8 GB alive until removed. Measured: 4.49 GiB → 347 MiB, 145 s migrate + 478 s gc.
+  kept 2.8 GB alive until removed. Measured in a rehearsal with the art moved too: 4.51 GiB → 347 MiB, 145 s
+  migrate + 478 s gc. For the baselines alone, about 1.5 GB is an estimate, not measured.
 
 ### Changed
 - **New game scaffold.** `.gitattributes` puts the visual-test baseline pictures

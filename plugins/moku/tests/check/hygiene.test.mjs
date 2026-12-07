@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { binariesInGit, diskLevel, editorMcpDisabled, formatBytes, formatHygiene, hygiene, realBaselinePictures } from "../../lib/check/hygiene.mjs";
+import { binariesInGit, diskLevel, editorMcpDisabled, formatBytes, formatHygiene, hygiene, onlyBaselinesInLfs, pointerCommand, realBaselinePictures } from "../../lib/check/hygiene.mjs";
 
 const GIB = 1024 ** 3;
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "lib", "check", "hygiene.mjs");
@@ -159,24 +159,45 @@ describe("hygiene: a project on disk", () => {
     assert.equal(formatHygiene(findings)[0], "Machine hygiene (read-only: nothing was deleted)");
   });
 
-  it("names a linked worktree that holds real LFS baseline pictures, and not the main checkout", { skip: !HAS_LFS && "git-lfs is not installed" }, async () => {
+  it("names a lane that holds real baseline pictures as information, with a pointer line that works; not main, not the night checkout", { skip: !HAS_LFS && "git-lfs is not installed" }, async () => {
     const { root, git } = repo({
-      ".gitattributes": "*.webp filter=lfs diff=lfs merge=lfs -text\n",
+      ".gitattributes": "tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n",
       "tests/visual/baselines/home/rest/screen.webp": noise(4096),
+      "art/sky.webp": noise(2048),
     });
     git("lfs", "install", "--local");
     git("add", "-A");
     git("commit", "-qm", "init");
     const lane = join(root, ".claude", "worktrees", "lane");
     git("worktree", "add", "-q", "--detach", lane);
+    const night = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-n-"))) + "/game-night";
+    git("worktree", "add", "-q", "--detach", night);
 
     const home = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-home-")));
     const findings = await hygiene({ root, home, tempRoots: [], freeBytes: 80 * GIB });
 
     const pictures = byId(findings, "lfs-worktrees");
-    assert.equal(pictures.level, "warn");
-    assert.deepEqual(pictures.detail, [`${lane} 1 pictures, 4 KiB`]);
-    assert.equal(byId(findings, "binaries").level, "pass", "a picture in LFS is no binary in plain git");
+    assert.equal(pictures.level, "info");
+    assert.equal(pictures.detail[0], `${lane} 1 pictures, 4 KiB`);
+    assert.equal(pictures.detail.length, 2, "the night checkout keeps its pictures and is not named");
+    assert.equal(byId(findings, "binaries").level, "info", "the art in plain git is information only");
+
+    // The pointer line, run as the person would, leaves the lane with a pointer, a clean status and real art
+    const line = pictures.detail[1].replace(/^\s*pointers: /, "");
+    execFileSync("sh", ["-c", line]);
+    assert.match(execFileSync("git", ["-C", lane, "lfs", "ls-files"], { encoding: "utf8" }), /^[0-9a-f]+ - tests\/visual\/baselines\/home\/rest\/screen\.webp$/m);
+    assert.equal(execFileSync("git", ["-C", lane, "status", "--short"], { encoding: "utf8" }), "");
+    assert.equal(execFileSync("git", ["-C", root, "lfs", "ls-files"], { encoding: "utf8" }).includes(" * "), true, "main keeps its picture");
+    const after = await hygiene({ root, home, tempRoots: [], freeBytes: 80 * GIB });
+    assert.equal(byId(after, "lfs-worktrees").level, "pass");
+  });
+
+  it("skips the LFS smudge only when nothing but the baselines is in LFS", () => {
+    assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n"), true);
+    assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs\n*.png filter=lfs diff=lfs merge=lfs -text\n"), false);
+    assert.equal(onlyBaselinesInLfs("# *.png filter=lfs\n"), false);
+    assert.match(pointerCommand("/g/lane", true), /config --worktree filter\.lfs\.process "git-lfs filter-process --skip"/);
+    assert.doesNotMatch(pointerCommand("/g/lane", false), /--skip/);
   });
 
   it("says when .gitattributes uses LFS and the repository has no LFS filters", { skip: !HAS_LFS && "git-lfs is not installed" }, async () => {
@@ -189,9 +210,11 @@ describe("hygiene: a project on disk", () => {
 
   it("runs as a script and prints the report, or JSON with --json", () => {
     const { root } = repo();
-    const text = execFileSync("node", [SCRIPT, "--root", root], { encoding: "utf8" });
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-tmp-")));
+    const text = execFileSync("node", [SCRIPT, "--root", root, "--temp-root", temp], { encoding: "utf8" });
     assert.match(text, /^Machine hygiene \(read-only: nothing was deleted\)\n\[(PASS|WARN|FAIL)\] Disk: /);
-    const json = JSON.parse(execFileSync("node", [SCRIPT, "--root", root, "--json"], { encoding: "utf8" }));
+    const json = JSON.parse(execFileSync("node", [SCRIPT, "--root", root, "--temp-root", temp, "--json"], { encoding: "utf8" }));
     assert.equal(json[0].id, "disk");
+    assert.equal(json.some((finding) => finding.id === "scratchpads"), false, "an empty temp root has no claude-* folder");
   });
 });
