@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { loadLedger } from "../../lib/rails/ledger.mjs";
+import { relatedBase } from "../../lib/rails/related-tests.mjs";
 import { appendRun, fullKey, readRuns, treeKey } from "../../lib/rails/test-runs.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "moku-rails");
@@ -319,5 +320,94 @@ describe("closeTests: related with fullTests: ci", () => {
     assert.equal(check.code, 0);
     assert.equal(calls().at(-1), "vitest run");
     assert.match(check.text, /`fullTests: github` in .claude\/moku.local.md is not ci or local/);
+  });
+});
+
+describe("closeTests: related after main is merged into the change's branch", () => {
+  /** A repo on `main` (or `trunk`), a lane branch opened on its tip, one commit of the lane's own. */
+  function lane({ mainName = "main" } = {}) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "moku-related-base-")));
+    git(root, "init", "-q", "-b", mainName);
+    writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "init");
+    const start = git(root, "rev-parse", "HEAD");
+    git(root, "checkout", "-q", "-b", "lane");
+    writeFileSync(join(root, "lane.ts"), "export const lane = 1;\n");
+    git(root, "add", "lane.ts");
+    git(root, "commit", "-q", "-m", "lane");
+    return { root, start };
+  }
+
+  /** Main gains a commit after the open, and the lane merges it. Returns main's tip. */
+  function mergeMain(root, mainName = "main") {
+    git(root, "checkout", "-q", mainName);
+    writeFileSync(join(root, "main.ts"), "export const main = 1;\n");
+    git(root, "add", "main.ts");
+    git(root, "commit", "-q", "-m", "main moves on");
+    const tip = git(root, "rev-parse", "HEAD");
+    git(root, "checkout", "-q", "lane");
+    git(root, "merge", "-q", "--no-edit", mainName);
+    return tip;
+  }
+
+  it("keeps the start commit when main was not merged since the open", () => {
+    const { root, start } = lane();
+
+    assert.deepEqual(relatedBase(root, start), { commit: start, since: start.slice(0, 7) });
+  });
+
+  it("keeps the start commit when main moved on but the lane has not merged it", () => {
+    const { root, start } = lane();
+    git(root, "checkout", "-q", "main");
+    writeFileSync(join(root, "main.ts"), "export const main = 1;\n");
+    git(root, "add", "main.ts");
+    git(root, "commit", "-q", "-m", "main moves on");
+    git(root, "checkout", "-q", "lane");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("takes the merge-base with main once main was merged after the open", () => {
+    const { root, start } = lane();
+    const tip = mergeMain(root);
+
+    assert.deepEqual(relatedBase(root, start), { commit: tip, since: `${tip.slice(0, 7)} (merge-base with main)` });
+  });
+
+  it("keeps the start commit when there is no main ref", () => {
+    const { root, start } = lane({ mainName: "trunk" });
+    mergeMain(root, "trunk");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("keeps the start commit on the main branch itself", () => {
+    const { root, start } = lane();
+    git(root, "checkout", "-q", "main");
+    git(root, "merge", "-q", "--ff-only", "lane");
+
+    assert.equal(relatedBase(root, start)?.commit, start);
+  });
+
+  it("has no base when the start commit names no commit", () => {
+    const { root } = lane();
+
+    assert.equal(relatedBase(root, undefined), undefined);
+    assert.equal(relatedBase(root, "0000000000000000000000000000000000000000"), undefined);
+  });
+
+  it("check tests runs --changed from the merge-base and says which base it used", () => {
+    const { root, calls } = project({ setting: "closeTests: related" });
+    git(root, "checkout", "-q", "-b", "lane");
+    git(root, "add", "streak.ts");
+    git(root, "commit", "-q", "-m", "lane");
+    const tip = mergeMain(root);
+
+    const check = rails(root, "check", "tests");
+
+    assert.equal(check.code, 0, check.text);
+    assert.deepEqual(calls(), ["typecheck", "lint", `vitest run --changed ${tip}`]);
+    assert.match(check.text, new RegExp(`3 related tests since ${tip.slice(0, 7)} \\(merge-base with main\\) green`));
   });
 });
