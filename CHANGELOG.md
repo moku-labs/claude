@@ -2,6 +2,19 @@
 
 Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/changelog/0.1-0.62.md).
 
+## 0.100.1 (2026-12-07)
+
+### Fixed
+- **`closeTests: related` no longer runs nearly the whole suite after a merge of main.** Before closing, a lane
+  merges the current main into its branch; `vitest run --changed <startCommit>` then also counted everything
+  main gained since the change was opened, and `close` / `check tests` ran out of time with no failing test
+  (seen twice in a game repo, 15–30 min per close). Now, when HEAD contains a main ref whose merge-base with
+  HEAD is newer than the start commit, the related tests count from that merge-base; otherwise from the start
+  commit as before (on main itself, no main ref, main not merged, or main already holding all of HEAD). The
+  main ref is the default branch `moku-rails status` already reads (`origin/HEAD`, else `main`, else
+  `master`), tried as `origin/<branch>` and `<branch>`. The line names the base:
+  `since abc1234 (merge-base with main)`.
+
 ## 0.100.0 (2026-12-05)
 
 ### Added
