@@ -142,36 +142,70 @@ export function realBaselinePictures(lfsFiles) {
 }
 
 /**
- * Whether every LFS line of a `.gitattributes` is under the visual-test baselines, so skipping the LFS
- * smudge in a worktree turns only baseline pictures into pointers.
+ * Whether every LFS line of the repository's attributes is under the visual-test baselines, so skipping
+ * the LFS smudge in a worktree turns only baseline pictures into pointers. Fails safe: an `[attr]` macro
+ * anywhere, or `filter=lfs` in a nested `.gitattributes`, counts as more than the baselines.
  *
- * @param {string} attributes the text of `.gitattributes`
+ * @param {string} attributes the text of the root `.gitattributes`
+ * @param {string[]} [nested] the texts of the other tracked `.gitattributes` files
  * @returns {boolean}
  * @example
  * onlyBaselinesInLfs("tests/visual/baselines/**\/screen*.webp filter=lfs diff=lfs merge=lfs -text\n"); // true
  */
-export function onlyBaselinesInLfs(attributes) {
-  const lfs = attributes.split("\n").filter((line) => /\bfilter=lfs\b/.test(line) && !line.trimStart().startsWith("#"));
+export function onlyBaselinesInLfs(attributes, nested = []) {
+  const live = (text) => text.split("\n").filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
+  if ([attributes, ...nested].some((text) => live(text).some((line) => line.trimStart().startsWith("[attr]")))) return false;
+  if (nested.some((text) => /\bfilter=lfs\b/.test(live(text).join("\n")))) return false;
+  const lfs = live(attributes).filter((line) => /\bfilter=lfs\b/.test(line));
   return lfs.length > 0 && lfs.every((line) => line.trimStart().startsWith("tests/visual/baselines/"));
 }
 
 /**
  * The shell line that turns the baseline pictures of one worktree into LFS pointers, for the person to
- * run. With only the baselines in LFS it also sets the LFS smudge to skip in that worktree alone, so a
- * later checkout writes pointers too; with art in LFS it does not, since the skip would empty the art.
+ * run. It refuses, changing nothing, when the baselines folder has unstaged or untracked changes (a
+ * re-record not yet committed would be lost). It rewrites only the baseline pictures and stages only
+ * those exact paths, whose content stays the same. With only the baselines in LFS it also sets the LFS
+ * smudge to skip in that worktree alone, so a later checkout writes pointers too; with art in LFS it does
+ * not, since the skip would empty the art.
  *
  * @param {string} worktree absolute path of the linked worktree
  * @param {boolean} baselinesOnly from {@link onlyBaselinesInLfs}
  * @returns {string}
  * @example
- * pointerCommand("/g/.claude/worktrees/lane", false); // "git -C '/g/.claude/worktrees/lane' ls-files -z -- 'tests/visual/baselines/**\/screen*.webp' | xargs -0 -n1 sh -c 'git -C \"$0\" cat-file blob \":$1\" > \"$0/$1\"' '/g/.claude/worktrees/lane' && git -C '/g/.claude/worktrees/lane' add -- tests/visual/baselines"
+ * pointerCommand("/g/lane", false).startsWith("(cd '/g/lane' && if [ -n \"$(git diff --name-only -- tests/visual/baselines)"); // true
  */
 export function pointerCommand(worktree, baselinesOnly) {
-  const at = `'${worktree.replaceAll("'", "'\\''")}'`;
-  const pointers = `git -C ${at} ls-files -z -- '${BASELINE_PATTERN}' | xargs -0 -n1 sh -c 'git -C "$0" cat-file blob ":$1" > "$0/$1"' ${at} && git -C ${at} add -- tests/visual/baselines`;
-  if (!baselinesOnly) return pointers;
-  const skip = `git -C ${at} config extensions.worktreeConfig true && git -C ${at} config --worktree filter.lfs.smudge "git-lfs smudge --skip -- %f" && git -C ${at} config --worktree filter.lfs.process "git-lfs filter-process --skip"`;
-  return `${skip} && ${pointers}`;
+  const at = quote(worktree);
+  const refuse = `if [ -n "$(git diff --name-only -- tests/visual/baselines)$(git ls-files --others --exclude-standard -- tests/visual/baselines)" ]; then echo ${quote(`refused: ${worktree} has unstaged or untracked changes under tests/visual/baselines; commit or drop them first`)} >&2; exit 1; fi`;
+  const skip = 'git config extensions.worktreeConfig true && git config --worktree filter.lfs.smudge "git-lfs smudge --skip -- %f" && git config --worktree filter.lfs.process "git-lfs filter-process --skip" && ';
+  const pointers = `git ls-files -z -- '${BASELINE_PATTERN}' | xargs -0 -n1 sh -c 'git cat-file blob ":$0" > "$0" && git add -- "$0"'`;
+  return `(cd ${at} && ${refuse} && ${baselinesOnly ? skip : ""}${pointers})`;
+}
+
+/**
+ * The shell line that gives a worktree its real baseline pictures back: drops its skip-smudge settings
+ * (when it had them) and writes the pictures from the local LFS store.
+ *
+ * @param {string} worktree absolute path of the linked worktree
+ * @param {boolean} baselinesOnly from {@link onlyBaselinesInLfs}: whether the pointer line set skip-smudge
+ * @returns {string}
+ * @example
+ * undoPointerCommand("/g/lane", true); // "git -C '/g/lane' config --worktree --unset filter.lfs.smudge; git -C '/g/lane' config --worktree --unset filter.lfs.process; git -C '/g/lane' lfs checkout"
+ */
+export function undoPointerCommand(worktree, baselinesOnly) {
+  const at = quote(worktree);
+  const unset = baselinesOnly ? `git -C ${at} config --worktree --unset filter.lfs.smudge; git -C ${at} config --worktree --unset filter.lfs.process; ` : "";
+  return `${unset}git -C ${at} lfs checkout`;
+}
+
+/**
+ * A path or text as one single-quoted shell word.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function quote(text) {
+  return `'${text.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -388,7 +422,11 @@ async function lfsWorktrees(root, checkouts) {
   }
 
   const lanes = checkouts.slice(1).filter((checkout) => !KEEPS_PICTURES.test(checkout));
-  const baselinesOnly = onlyBaselinesInLfs(attributes);
+  const nested = (run("git", ["ls-files", "--", "*.gitattributes"], root) ?? "")
+    .split("\n")
+    .filter((path) => path !== "" && path !== ".gitattributes")
+    .map((path) => readText(join(root, path)) ?? "");
+  const baselinesOnly = onlyBaselinesInLfs(attributes, nested);
   const rows = [];
   for (const lane of lanes) {
     const pictures = realBaselinePictures(run("git", ["lfs", "ls-files"], lane) ?? "");
@@ -405,10 +443,14 @@ async function lfsWorktrees(root, checkouts) {
       id: "lfs-worktrees",
       level: "info",
       line: `LFS pictures: ${rows.length === 1 ? "1 linked worktree holds" : `${rows.length} linked worktrees hold`} real baseline pictures, ${formatBytes(total)} in all`,
-      detail: rows.flatMap((row) => [`${row.lane} ${row.count} pictures, ${formatBytes(row.bytes)}`, `  pointers: ${pointerCommand(row.lane, baselinesOnly)}`]),
+      detail: rows.flatMap((row) => [
+        `${row.lane} ${row.count} pictures, ${formatBytes(row.bytes)}`,
+        `  pointers: ${pointerCommand(row.lane, baselinesOnly)}`,
+        `  undo:     ${undoPointerCommand(row.lane, baselinesOnly)}`,
+      ]),
       hint: baselinesOnly
-        ? "a lane runs no pixel leg and needs only pointers; the line under each worktree makes it keep pointers from now on (only the baselines are in LFS, so the art stays real)"
-        : "a lane runs no pixel leg and needs only pointers; the line under each worktree writes them, and a later checkout that changes a baseline writes that picture again (art is in LFS too, so no skip-smudge)",
+        ? "a lane runs no pixel leg and needs only pointers; `pointers` makes it keep pointers from now on (only the baselines are in LFS, so the art stays real) and refuses while the baselines folder has uncommitted changes; `undo` gives the pictures back. Before art ever moves to LFS, run `undo` in every such lane"
+        : "a lane runs no pixel leg and needs only pointers; `pointers` writes them (a later checkout that changes a baseline writes that picture again: art is in LFS too, so no skip-smudge) and refuses while the baselines folder has uncommitted changes; `undo` gives the pictures back",
     },
   ];
 }

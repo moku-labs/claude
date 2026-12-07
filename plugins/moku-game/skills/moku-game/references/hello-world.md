@@ -339,7 +339,8 @@ tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text
   its checkout without LFS still builds.
 - **Art, sound and fonts stay in plain git for now.** The CI workflow of `@moku-labs/ci` (`app-deploy.yml`,
   v1.5.12) checks out without LFS objects, and `build` packs the art. Moving art to LFS waits for an
-  LFS-fetch option in moku-labs/ci; it is a later step.
+  LFS-fetch option in moku-labs/ci; it is a later step. A lane that `moku:check` switched to pointers runs its `undo` line
+  first, or its art would become pointers too.
 - GitHub gives 10 GiB of LFS storage and 10 GiB of download a month for free. A re-recorded baseline is a
   new object, so re-record only for an intended change.
 - An existing game with pictures already in its history moves them with `references/lfs-history.md`.

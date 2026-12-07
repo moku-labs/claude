@@ -23,7 +23,7 @@ What to expect:
 remote-tracking refs (`refs/remotes/origin/*`). They keep the old commits, and with them every old
 picture, alive: in the rehearsal they held 2.8 GB and the pack did not shrink. So: first make every
 remote-only branch a local ref (step 4), rewrite, then delete the remote-tracking refs before the gc
-(step 7).
+(step 8).
 
 ## Before
 
@@ -34,8 +34,11 @@ remote-only branch a local ref (step 4), rewrite, then delete the remote-trackin
 - Every other clone is listed (machines, teammates, CI with a cached checkout): each must re-clone or
   hard-reset after step 9.
 - A tool that reads baseline pictures through `git show` breaks; one that reads files from disk does not.
-- Only if you also include art: a lane script that sets skip-smudge LFS filters for a whole worktree
-  would turn that art into pointers after the rewrite. Fix it first.
+- Only if you also include art: a lane that skips the LFS smudge (the `pointers` line of `moku:check`)
+  would turn that art into pointers after the rewrite. First run the `undo` line `moku:check` prints next
+  to it in every such lane: `git -C <lane> config --worktree --unset filter.lfs.smudge; git -C <lane>
+  config --worktree --unset filter.lfs.process; git -C <lane> lfs checkout`. The same holds for moving
+  art to LFS later in any other way.
 
 ## The run
 
@@ -79,15 +82,18 @@ Run it in the main checkout. Nothing leaves the machine before step 9.
    - each LFS pointer's oid equals the sha256 of the old bytes;
    - `git lfs fsck` and `git fsck --connectivity-only` pass;
    - `bun run keys --check`, `bun run typecheck`, `bun run test:visual` and `bun run build` are green.
-7. **Drop the remote-tracking refs and shrink:**
+7. **Each other worktree**, before the gc: `git -C <worktree> reset --hard` (its branch now points at the
+   rewritten commit with the same content), then `git -C <worktree> merge main`. Its index still holds
+   the old picture blobs until this reset, and the gc keeps every object an index names: run the gc
+   first and the pack does not shrink (in a scratch repo it shrank only after a second gc).
+8. **Drop the remote-tracking refs and shrink:**
    ```sh
    for r in $(git for-each-ref --format='%(refname)' refs/remotes); do git update-ref -d "$r"; done
    git reflog expire --expire=now --all
    git gc --prune=now
    ```
-   `git count-objects -vH` shows the new `size-pack`.
-8. **Each other worktree** with committed work: `git reset --hard` (the branch now points at the
-   rewritten commit with the same content), then `git merge main`.
+   `git count-objects -vH` shows the new `size-pack`. A worktree reset after this keeps old objects
+   alive again: then repeat the expire and the gc.
 9. **Force-push, only on the person's word at that moment:**
    ```sh
    git lfs push --all origin
@@ -103,5 +109,5 @@ Run it in the main checkout. Nothing leaves the machine before step 9.
 
 ## Undo
 
-Before step 9: `git clone ~/backup/<game>-pre-lfs.bundle`, or `git fetch <bundle> 'refs/*:refs/*'`. After
+Before step 9 (the push): `git clone ~/backup/<game>-pre-lfs.bundle`, or `git fetch <bundle> 'refs/*:refs/*'`. After
 step 9 the same bundle can be force-pushed back.

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { binariesInGit, diskLevel, editorMcpDisabled, formatBytes, formatHygiene, hygiene, onlyBaselinesInLfs, pointerCommand, realBaselinePictures } from "../../lib/check/hygiene.mjs";
+import { binariesInGit, diskLevel, editorMcpDisabled, formatBytes, formatHygiene, hygiene, onlyBaselinesInLfs, pointerCommand, realBaselinePictures, undoPointerCommand } from "../../lib/check/hygiene.mjs";
 
 const GIB = 1024 ** 3;
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "lib", "check", "hygiene.mjs");
@@ -179,7 +179,8 @@ describe("hygiene: a project on disk", () => {
     const pictures = byId(findings, "lfs-worktrees");
     assert.equal(pictures.level, "info");
     assert.equal(pictures.detail[0], `${lane} 1 pictures, 4 KiB`);
-    assert.equal(pictures.detail.length, 2, "the night checkout keeps its pictures and is not named");
+    assert.equal(pictures.detail.length, 3, "the night checkout keeps its pictures and is not named");
+    assert.equal(pictures.detail[2], `  undo:     ${undoPointerCommand(lane, true)}`);
     assert.equal(byId(findings, "binaries").level, "info", "the art in plain git is information only");
 
     // The pointer line, run as the person would, leaves the lane with a pointer, a clean status and real art
@@ -192,10 +193,55 @@ describe("hygiene: a project on disk", () => {
     assert.equal(byId(after, "lfs-worktrees").level, "pass");
   });
 
+  it("the pointer line refuses on uncommitted baselines, leaves other work as it was, and the undo line brings the pictures back", { skip: !HAS_LFS && "git-lfs is not installed" }, () => {
+    const { root, git } = repo({
+      ".gitattributes": "tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n",
+      "tests/visual/baselines/home/rest/screen.webp": noise(4096),
+      "tests/visual/baselines/home/rest/describe.json": "{}\n",
+      "core/state.ts": "export {};\n",
+    });
+    git("lfs", "install", "--local");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    const lane = join(root, ".claude", "worktrees", "lane");
+    git("worktree", "add", "-q", "--detach", lane);
+    const inLane = (...args) => execFileSync("git", ["-C", lane, ...args], { encoding: "utf8" });
+    const sh = (line) => spawnSync("sh", ["-c", line], { encoding: "utf8" });
+
+    // Uncommitted baselines: refused, nothing changed, no skip-smudge set
+    writeFileSync(join(lane, "tests/visual/baselines/home/rest/describe.json"), "{\"x\":1}\n");
+    writeFileSync(join(lane, "tests/visual/baselines/home/rest/new.json"), "{}\n");
+    const refused = sh(pointerCommand(lane, true));
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /^refused: .* has unstaged or untracked changes under tests\/visual\/baselines/);
+    assert.equal(inLane("status", "--short"), " M tests/visual/baselines/home/rest/describe.json\n?? tests/visual/baselines/home/rest/new.json\n");
+    assert.match(inLane("lfs", "ls-files"), / \* tests\/visual\/baselines\/home\/rest\/screen\.webp/);
+    assert.equal(spawnSync("git", ["-C", lane, "config", "--get", "filter.lfs.process"], { encoding: "utf8" }).stdout.trim(), "git-lfs filter-process");
+    inLane("checkout", "-q", "--", "tests/visual/baselines");
+    execFileSync("rm", [join(lane, "tests/visual/baselines/home/rest/new.json")]);
+
+    // Clean baselines, other work in the lane: pointers written, the other work neither staged nor touched
+    writeFileSync(join(lane, "core/state.ts"), "export const a = 1;\n");
+    writeFileSync(join(lane, "core/new.ts"), "export {};\n");
+    assert.equal(sh(pointerCommand(lane, true)).status, 0);
+    assert.match(inLane("lfs", "ls-files"), / - tests\/visual\/baselines\/home\/rest\/screen\.webp/);
+    assert.equal(inLane("status", "--short"), " M core/state.ts\n?? core/new.ts\n");
+    assert.equal(inLane("diff", "--cached", "--name-only"), "");
+
+    // Undo: the skip-smudge settings go, the picture is real again, the other work is still as it was
+    assert.equal(sh(undoPointerCommand(lane, true)).status, 0);
+    assert.match(inLane("lfs", "ls-files"), / \* tests\/visual\/baselines\/home\/rest\/screen\.webp/);
+    assert.equal(inLane("status", "--short"), " M core/state.ts\n?? core/new.ts\n");
+    assert.equal(spawnSync("git", ["-C", lane, "config", "--worktree", "--get", "filter.lfs.process"]).status, 1, "no worktree LFS setting is left");
+  });
+
   it("skips the LFS smudge only when nothing but the baselines is in LFS", () => {
     assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n"), true);
     assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs\n*.png filter=lfs diff=lfs merge=lfs -text\n"), false);
     assert.equal(onlyBaselinesInLfs("# *.png filter=lfs\n"), false);
+    assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs\n", ["*.png filter=lfs diff=lfs merge=lfs -text\n"]), false, "a nested .gitattributes with LFS");
+    assert.equal(onlyBaselinesInLfs("tests/visual/baselines/**/screen*.webp filter=lfs\n", ["*.json text\n"]), true);
+    assert.equal(onlyBaselinesInLfs("[attr]pic filter=lfs diff=lfs merge=lfs -text\ntests/visual/baselines/**/screen*.webp pic filter=lfs\n"), false, "a macro fails safe");
     assert.match(pointerCommand("/g/lane", true), /config --worktree filter\.lfs\.process "git-lfs filter-process --skip"/);
     assert.doesNotMatch(pointerCommand("/g/lane", false), /--skip/);
   });
