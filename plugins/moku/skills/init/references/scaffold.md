@@ -40,7 +40,7 @@ Identical for framework, consumer app and library. Copy each body from `tooling-
 | 8 | `tsconfig.build.json` | Declaration emit, `rootDir: "./src"`. |
 | 9 | `tsdown.config.ts` | ESM + CJS + declarations. |
 | 10 | `vitest.config.ts` | unit and integration projects, 90% coverage thresholds. |
-| 11 | `lefthook.yml` | pre-commit: build, biome format, oxlint, tests. Packages take the main block, apps the app variant (no `validate`, plain `test`), games the pack's own. |
+| 11 | `lefthook.yml` | pre-commit: build, biome format, oxlint, tests. Packages take the main block, apps the app variant (no `validate`, plain `test`). Games take the pack's light hook: format and lint on commit, typecheck and keys on push, nothing slow. |
 | 12 | `.editorconfig` | UTF-8, LF, two spaces. |
 | 13 | `.gitignore` | Includes `.claude` and `.planning`. |
 | 14 | `cspell.json` | Seed `words` from `../../moku-core/references/glossary.md`. |
@@ -170,11 +170,13 @@ A consumer app inherits `ctx.log` and `ctx.env` from its framework and does not 
 
 The game folder (`index.ts`, `config.ts`, `game.ts`, `core/`, `shared/`, `features/`,
 `tests/scenarios/`, `tests/visual/`), the scripts that call `moku-game` and `moku-editor --root .`, the
-first headless test and the first visual test come from the `moku-game` pack, `references/hello-world.md`. A game writes no page, no `web/`, no
+first headless test, the first visual test and `.gitattributes` (pictures, sound and fonts in Git LFS)
+come from the `moku-game` pack, `references/hello-world.md`. A game writes no page, no `web/`, no
 server and no `bunfig.toml`: the engine bin `moku-game` writes the page into `.moku/`. A game changes part
 of the tooling above: its own `vitest.config.ts` (the layer aliases, coverage of the logic only),
-`biome.json` scope, `.oxlintrc.json` with the engine rules, `lefthook.yml`, `tsconfig.json` (JSX and the
-layer `paths`), `.gitignore` (`.moku`), TypeScript 6.0.3 for the editor's project index, and no
+`biome.json` scope, `.oxlintrc.json` with the engine rules, the light `lefthook.yml`, `tsconfig.json` (JSX
+and the layer `paths`), `.gitignore` (`.moku`, `dist-native`, the pixel run's `screen*.actual*.webp` and
+`screen*.diff*.webp`), `.gitattributes`, TypeScript 6.0.3 for the editor's project index, and no
 `tsconfig.build.json` or `tsdown.config.ts`. The pack's section "Tooling a game changes" is the list;
 follow it over this table.
 
@@ -209,6 +211,7 @@ skill's `references/conventions.md`.
 
 ```bash
 cd "$ABSOLUTE_PROJECT_PATH" && bun install
+cd "$ABSOLUTE_PROJECT_PATH" && git lfs install --local    # games only, before lefthook (init Step 2)
 cd "$ABSOLUTE_PROJECT_PATH" && bunx lefthook install
 cd "$ABSOLUTE_PROJECT_PATH" && bun run format
 ```
@@ -233,8 +236,8 @@ Run every item. Fix and re-run a failing one before moving on.
 | 5 | Build | `bun run build` |
 | 6 | Package validation | `bun run validate` (packages only) |
 | 7 | Sources match the type | Framework: `src/config.ts` exports `{ createPlugin, createCore }`, `src/index.ts` exports `{ createApp, createPlugin }`, `src/plugins/` exists. Consumer: `src/index.ts` imports `createApp` from the framework package, and `@moku-labs/core` is absent from `dependencies` — if present, remove it, re-run `bun install`, re-check. Library: `src/index.ts` exists. Game: `index.ts` default-exports `defineGameApp`, `config.ts` exists, `@moku-labs/game` in `dependencies`, `@moku-labs/editor` in `devDependencies`, `bun run keys` and `bun run build` exit 0 (`build` runs `moku-game keys --check` first), `.moku` is in `.gitignore`, no `bunfig.toml`, the headless test walks the first flow, `tests/visual/index.ts` exists and a second `bun run test:visual` prints `state same · describe same` for every checkpoint and exits 0. |
-| 8 | Git | `.git` exists; `bunx lefthook install` succeeded |
+| 8 | Git | `.git` exists; `bunx lefthook install` succeeded. A game also: `git config --local filter.lfs.process` prints `git-lfs filter-process`, `git config --global --get filter.lfs.process` did not change, and `git check-attr filter -- shared/assets/font-body.png` ends in `lfs` |
 | 8.5 | Game runs | Games only: init Step 5.5 showed the scene in the editor, and the editor's start log says `files:project-on`. |
-| 9 | Release plumbing | Packages: `.github/workflows/ci.yml` and `publish.yml` present, all eight scripts in `package.json`. Apps and games: `ci.yml` present; `lint`, `typecheck`, `test`, `test:coverage`, `build`, `deploy` in `package.json`; the app variant of `lefthook.yml`. A game also has `test:visual` and the `visual` job in its `lefthook.yml`. |
+| 9 | Release plumbing | Packages: `.github/workflows/ci.yml` and `publish.yml` present, all eight scripts in `package.json`. Apps and games: `ci.yml` present; `lint`, `typecheck`, `test`, `test:coverage`, `build`, `deploy` in `package.json`. Apps: the app variant of `lefthook.yml`. A game: `test:visual` in `package.json`; its `lefthook.yml` has only `biome-format` and `oxlint-check` in pre-commit and `typecheck` and `keys` in pre-push (no build, test or visual job); `.gitattributes` has the LFS lines; `.gitignore` has `screen*.actual*.webp` and `screen*.diff*.webp`. |
 
 Only after all of these are green does `init` write `.planning/moku.md`.
