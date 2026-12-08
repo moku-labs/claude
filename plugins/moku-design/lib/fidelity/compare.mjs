@@ -7,7 +7,8 @@
  * - `fail` — past the tolerance, a different value, or drawn by something else.
  * - `covered` — the build draws the element as a picture where the prototype paints it: its fill, stroke,
  *   radius and shadow are inside the picture, and the `drawn` row of the element carries the difference.
- * - `decision` — the person (or §9 of the design context) decided the build differs here.
+ * - `decision` — the person (or §9 of the design context) decided the build differs here, or that the element
+ *   is not on screen (an accepted deviation on its `present` row).
  * - `unmeasured` — the build side has no value for the row. Counted against the verdict.
  *
  * Lengths are compared in prototype px: the build's value in target units is divided by the conversion
@@ -76,7 +77,8 @@ export function compareRow(item, exp, act, k, size) {
   if (item.prop === "present") {
     const want = e.present ? "present" : "absent";
     const got = a?.present ? "present" : "absent";
-    return { result: want === got ? "pass" : "fail", expected: want, actual: a ? got : "missing" };
+    const under = a?.occludedBy ? ` (under ${a.occludedBy})` : "";
+    return { result: want === got ? "pass" : "fail", expected: want, actual: a ? got + under : "missing" };
   }
 
   if (!a || !a.present) return { result: "unmeasured", expected: "", actual: "missing", note: "the element is missing on the build" };
@@ -342,7 +344,14 @@ function comparePage(prop, exp, act, k, size) {
 // --- deviations and the summary ---------------------------------------------
 
 /**
- * A row a deviation names: accepted → `decision`; pending → `open` (waiting on the person); rejected → as measured.
+ * A row a deviation names: accepted → `decision`; pending → `open` (waiting on the person); rejected or
+ * `other` → as measured. When several deviations name the row, the most specific one answers it
+ * (`pickDeviation`).
+ *
+ * A row left unmeasured because the element is missing on the build has a second answer: the deviation that
+ * names the element's `present` row at that size and state. An element whose absence was accepted is not on
+ * screen by decision, so every property of it is too. The row's own deviation still comes first when it is
+ * accepted; then an accepted absence; then whichever of the two is pending (`open`); else as measured.
  *
  * @param {any} row
  * @param {any[]} deviations
@@ -350,14 +359,72 @@ function comparePage(prop, exp, act, k, size) {
 export function applyDeviation(row, deviations) {
   if (row.result === "pass" || row.result === "covered") return row;
 
-  const match = deviations.find((entry) => (entry.element === row.el || (Array.isArray(entry.element) && entry.element.includes(row.el))) && (!entry.prop || entry.prop === row.prop || (Array.isArray(entry.prop) && entry.prop.includes(row.prop))) && (!entry.sizes || entry.sizes.includes(row.size)) && (!entry.states || entry.states.includes(row.state)));
+  const own = pickDeviation(row, deviations);
+  const missing = row.result === "unmeasured" && row.actual === "missing" && row.prop !== "present";
+  const absence = missing ? pickDeviation({ ...row, prop: "present" }, deviations) : undefined;
+  const answer = (entry) => entry?.decision?.answer;
+  const accepted = [own, absence].find((entry) => answer(entry) === "accept");
+  const pending = [own, absence].find((entry) => entry && !answer(entry));
+  const match = accepted ?? pending ?? own ?? absence;
   if (!match) return row;
 
-  const decision = match.decision?.answer;
-  if (decision === "accept") return { ...row, result: "decision", deviation: match.id, note: `by decision ${match.id}: ${match.decision.words ?? match.proposal ?? ""}`.trim() };
-  if (!decision) return { ...row, result: "open", deviation: match.id, note: `waiting on the person: deviation ${match.id} (${match.kind}) — ${match.proposal ?? match.reason ?? ""}`.trim() };
+  const why = match === own ? `by decision ${match.id}` : `absent by decision ${match.id}`;
+  if (match === accepted) return { ...row, result: "decision", deviation: match.id, note: `${why}: ${match.decision.words ?? match.proposal ?? ""}`.trim() };
+  if (match === pending) return { ...row, result: "open", deviation: match.id, note: `waiting on the person: deviation ${match.id} (${match.kind}) — ${match.proposal ?? match.reason ?? ""}`.trim() };
 
   return { ...row, deviation: match.id };
+}
+
+/**
+ * Whether one deviation names a row: its element (one id or a list), its property (none = all), its sizes
+ * and its states (none = all).
+ *
+ * @param {any} entry
+ * @param {{ el: string, prop: string, size: string, state: string }} row
+ */
+function names(entry, row) {
+  const has = (field, value) => !field || field === value || (Array.isArray(field) && field.includes(value));
+  return (entry.element === row.el || (Array.isArray(entry.element) && entry.element.includes(row.el))) && has(entry.prop, row.prop) && has(entry.sizes, row.size) && has(entry.states, row.state);
+}
+
+/**
+ * How narrowly a deviation is written: `[constraints, listed]`. Constraints count the element named alone
+ * (not in a list), and a property, sizes and states that are given; `listed` is how many values its lists hold.
+ *
+ * @param {any} entry
+ * @returns {[number, number]}
+ */
+function narrowness(entry) {
+  const given = (field) => (Array.isArray(field) ? field.length > 0 : Boolean(field));
+  const count = (field) => (Array.isArray(field) ? field.length : given(field) ? 1 : 0);
+  const constraints = (Array.isArray(entry.element) ? 0 : 1) + ["prop", "sizes", "states"].filter((key) => given(entry[key])).length;
+  return [constraints, ["element", "prop", "sizes", "states"].reduce((sum, key) => sum + count(entry[key]), 0)];
+}
+
+/**
+ * The deviation that answers a row: of those that name it, the most specific one. Most specific is the most
+ * constraints (element alone rather than in a list, a property, sizes, states); then the fewest listed values;
+ * then an accepted answer over any other (pending, rejected, other); then the earlier in the file.
+ *
+ * @param {{ el: string, prop: string, size: string, state: string }} row
+ * @param {any[]} deviations
+ * @returns {any | undefined}
+ */
+export function pickDeviation(row, deviations) {
+  let best;
+  let bestKey;
+  for (const entry of deviations) {
+    if (!names(entry, row)) continue;
+    const [constraints, listed] = narrowness(entry);
+    const key = [constraints, -listed, entry.decision?.answer === "accept" ? 1 : 0];
+    // Strictly greater: on a full tie the earlier entry stays
+    const index = bestKey ? key.findIndex((value, at) => value !== bestKey[at]) : 0;
+    if (!bestKey || (index !== -1 && key[index] > bestKey[index])) {
+      best = entry;
+      bestKey = key;
+    }
+  }
+  return best;
 }
 
 /**

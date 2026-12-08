@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { deflateSync } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 
 import { loadChromium, measureAll } from "../../lib/fidelity/browser.mjs";
 import { normalizeSpec } from "../../lib/fidelity/inventory.mjs";
@@ -18,7 +18,7 @@ import { pageProbe } from "../../lib/fidelity/probe.mjs";
 
 const chromium = await loadChromium(process.cwd());
 
-/** A 40×40 opaque PNG. */
+/** A 40×40 opaque PNG a browser decodes (real CRCs). */
 function png() {
   const size = 40;
   const raw = [];
@@ -30,7 +30,9 @@ function png() {
     const head = Buffer.alloc(8);
     head.writeUInt32BE(body.length, 0);
     head.write(type, 4, "ascii");
-    return Buffer.concat([head, body, Buffer.alloc(4)]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "ascii"), body])), 0);
+    return Buffer.concat([head, body, crc]);
   };
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);

@@ -76,6 +76,20 @@ Page rows per size × state: `no-horizontal-scroll`, `text-not-clipped`, `no-new
 draws as a fill with a rim, built as a sprite, fails `drawn`, `fill` and `stroke` even when its box is
 exact. `line-height: normal` is measured on the face itself, never taken as 1.2 em.
 
+`present` is what a player sees. Before each probe the measurement waits for the page's pictures (every
+`<img>` with a source and every `url()` background, at most 5 s, then it probes anyway), so a picture a
+state has just set is not read absent. An element wholly under an opaque element drawn above it reads
+absent, with `occludedBy` naming the cover; the rule is conservative, so a doubtful case stays present:
+- On a page, the hit test at the element's centre and four points 2 px in from its corners: at every point
+  the top element is not the element, inside it or holding it, and it or an ancestor that does not hold
+  the element paints an opaque background over the point (alpha 1, opacity 1; a picture only when it fills
+  the viewport). An element under a see-through dim, partly covered, inside the sheet, or invisible to the
+  hit test (`pointer-events: none`) stays present.
+- In a game, the ui tree's draw order (roots in layer order, children by `zIndex`, then child order; world
+  views under all ui): a later ui element that is not its own descendant, at full alpha, without a blend,
+  whose box holds the element's whole box, and that is a filled rectangle, or a picture or nine-slice
+  that fills the screen (a picture may be see-through around its art).
+
 The prototype does not change after capture, so the file is reused; `capture` keeps it unless the spec
 changed or `--force` is given. The inventory never depends on the build or on who runs the check.
 
@@ -114,6 +128,10 @@ geometry is judged the way a layout is built, so a local shift fails and an adap
 element the build draws as a picture where the prototype paints it fails `drawn` once; its fill, stroke,
 radius and shadow are `covered` (inside the picture), not failed again. A row nobody measured (an element
 missing, a size skipped) is `unmeasured` and counts against the verdict.
+An element missing on the build whose absence a deviation accepts (one that names its `present` row at
+that size and state) is not on screen by decision: its other rows are rows by decision too, naming that
+deviation (`absent by decision D36`). While that deviation waits they are open; rejected, they stay
+unmeasured. A missing element no deviation names stays unmeasured.
 
 The report lists failing rows one line per element (what differs, prototype → build, and where), open
 rows one line per deviation. Read that; `result.json` is for tools.
@@ -125,8 +143,8 @@ with the same probe:
 moku-fidelity probe .planning/design/{slug} --side actual          # add --frame for a game in the editor
 ```
 
-Paste the printed expression into `javascript_tool` at each size (`resize_window`) and state, save what it
-returns to a file, and `moku-fidelity ingest .planning/design/{slug} --side actual --size 390x844 --state default --file probe.json`.
+Paste the printed expression into `javascript_tool` at each size (`resize_window`) and state once the
+state's pictures are in (the pane does not wait for them), save what it returns to a file, and `moku-fidelity ingest .planning/design/{slug} --side actual --size 390x844 --state default --file probe.json`.
 Then `moku-fidelity compare .planning/design/{slug}`. The prototype side is captured the same way with
 `--side expected`.
 
@@ -157,7 +175,17 @@ moku-fidelity decide .planning/design/{slug} D1 --answer accept --words "700 is 
 ```
 
 An accepted deviation turns its rows into rows by decision. A rejected one leaves them as measured: the
-build follows the prototype or a new proposal is raised. §9 and `decisions.md` entries that name the
+build follows the prototype or a new proposal is raised.
+
+When several deviations name one row, the most specific one answers it, wherever it stands in the file:
+1. the most constraints: the element named alone (not in a list), a property, sizes, states — each one given
+   counts;
+2. then the fewest values listed (elements, properties, sizes and states together);
+3. then an accepted answer over any other (pending, rejected, `other`);
+4. then the earlier in the file.
+
+So a narrow accepted deviation (`hint`, `present`, three states) answers its rows even after a broad one
+(`hint`, `present`, every state, answered `other`); the broad one still answers the rest. §9 and `decisions.md` entries that name the
 design are entered once as `by-design-context` deviations with their decision already written.
 
 Never move the prototype, never widen a tolerance, and never mark a row decided on your own.

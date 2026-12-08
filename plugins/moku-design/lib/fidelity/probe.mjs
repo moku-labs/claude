@@ -107,6 +107,7 @@ export function pageProbe(input) {
     const box = canvas?.getBoundingClientRect();
     const toRef = box ? reference / box.width : 1;
     const ids = wanted ? Object.keys(wanted) : [...byKey.keys()];
+    const shownAt = new Map(); // id → the ui node, or the located rect of a world view
     for (const id of ids) {
       // A key may be a list: the first one on screen (one element shown under another key in another state).
       const given = wanted?.[id]?.game ?? { key: id };
@@ -114,6 +115,7 @@ export function pageProbe(input) {
       if (ref.projection) {
         const rect = doors.read(game, doors.sources.locate, { target: { projection: ref.projection, key: ref.key } });
         out[id] = rect && box ? { present: true, x: (rect.x - box.x) * toRef, y: (rect.y - box.y) * toRef, w: rect.w * toRef, h: rect.h * toRef, drawn: ref.drawn ?? [], source: "locate" } : { present: false };
+        if (out[id].present) shownAt.set(id, { rect: out[id] });
         continue;
       }
 
@@ -197,6 +199,45 @@ export function pageProbe(input) {
         });
       }
       out[id] = element;
+      shownAt.set(id, { rect: node.rect, node });
+    }
+
+    // Under a solid ui element drawn above it, a measured element is not on screen (a full-screen window over
+    // the room). Draw order is the tree's: roots in layer order, children by zIndex then child order; world
+    // views are under all ui. Solid: a filled rectangle at full alpha that holds the element's whole box, or
+    // a picture or nine-slice that fills the screen (a picture may be see-through around its art).
+    const drawOrder = [];
+    const entryOf = new Map();
+    const flatten = (node, alpha, byZ) => {
+      const entry = { node, alpha: alpha * (node.style?.alpha ?? 1), at: drawOrder.length, end: drawOrder.length };
+      drawOrder.push(entry);
+      entryOf.set(node, entry);
+      const kids = (node.children ?? []).map((child, index) => [child, index]);
+      if (byZ) kids.sort((p, q) => (p[0].style?.zIndex ?? 0) - (q[0].style?.zIndex ?? 0) || p[1] - q[1]);
+      for (const [child] of kids) flatten(child, entry.alpha, true);
+      entry.end = drawOrder.length - 1;
+    };
+    // The roots under a `screen` node draw in layer order and ignore their zIndex
+    flatten(tree, 1, tree.type !== "screen");
+    const screenW = box ? box.width * toRef : (tree.rect?.w ?? 0);
+    const screenH = box ? box.height * toRef : (tree.rect?.h ?? 0);
+    const holds = (o, r) => o.x <= r.x + 0.5 && o.y <= r.y + 0.5 && o.x + o.w >= r.x + r.w - 0.5 && o.y + o.h >= r.y + r.h - 0.5;
+    const solid = ({ node, alpha }) => {
+      const s = node.style ?? {};
+      if (!node.rect || alpha < 0.99 || s.blend || node.type === "text") return false;
+      const fullScreen = screenW > 0 && holds(node.rect, { x: 1, y: 1, w: screenW - 2, h: screenH - 2 });
+      if (node.type === "image" || node.type === "icon" || s.nineSlice) return fullScreen && !s.hollow;
+      return typeof s.fill === "number" && (s.shape ?? "rect") === "rect";
+    };
+    for (const [id, { rect, node }] of shownAt) {
+      const from = node ? (entryOf.get(node)?.end ?? drawOrder.length) : -1;
+      const radiusInset = (entry) => 0.3 * Math.min(Number(entry.node.style?.radius ?? 0), entry.node.rect.w / 2, entry.node.rect.h / 2);
+      const cover = drawOrder.slice(from + 1).find((entry) => {
+        if (!solid(entry)) return false;
+        const inset = entry.node.style?.nineSlice || entry.node.type !== "box" ? 0 : radiusInset(entry);
+        return holds({ x: entry.node.rect.x + inset, y: entry.node.rect.y + inset, w: entry.node.rect.w - 2 * inset, h: entry.node.rect.h - 2 * inset }, rect);
+      });
+      if (cover) out[id] = { present: false, occludedBy: String(cover.node.key ?? cover.node.type) };
     }
 
     out["@page"] = { scrollW: document.scrollingElement?.scrollWidth ?? 0, innerW: innerWidth, clipped: [] };
@@ -262,6 +303,48 @@ export function pageProbe(input) {
     return { width: widest.width, color: widest.color, style: drawnSides.length === 4 ? widest.style : `${widest.style} (${drawnSides.length} sides)` };
   };
 
+  // Under an opaque element drawn above it, a node is not on screen (a full-screen sheet over the page). The
+  // hit test at the node's centre and four points 2 px in from its corners, inside the viewport: at every
+  // point the top element is not the node, inside it or holding it, and it or one of its ancestors that does
+  // not hold the node paints an opaque fill over that point (a solid background at full opacity; a picture
+  // only when it fills the viewport). A node the hit test cannot see (pointer-events: none) is left present.
+  const describe = (el) => `${String(el.tagName).toLowerCase()}${el.id ? `#${el.id}` : ""}${[...(el.classList ?? [])].map((name) => `.${name}`).join("")}`;
+  const opaqueAt = (el, x, y) => {
+    const r = el.getBoundingClientRect();
+    if (x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height) return false;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || effectiveOpacity(el) < 0.99) return false;
+    if (alphaOf(cs.backgroundColor) >= 0.99) return true;
+    const picture = /^(IMG|VIDEO|CANVAS)$/i.test(el.tagName) || /url\(/.test(cs.backgroundImage ?? "");
+    return picture && r.x <= 1 && r.y <= 1 && r.x + r.width >= innerWidth - 1 && r.y + r.height >= innerHeight - 1;
+  };
+  const coverOf = (el, rect) => {
+    if (typeof document.elementFromPoint !== "function" || getComputedStyle(el).pointerEvents === "none") return undefined;
+    const left = Math.max(rect.x, 0);
+    const top = Math.max(rect.y, 0);
+    const right = Math.min(rect.x + rect.width, innerWidth);
+    const bottom = Math.min(rect.y + rect.height, innerHeight);
+    if (right - left < 1 || bottom - top < 1) return undefined;
+    const ix = Math.min(2, (right - left) / 4);
+    const iy = Math.min(2, (bottom - top) / 4);
+    const points = [[(left + right) / 2, (top + bottom) / 2], [left + ix, top + iy], [right - ix, top + iy], [left + ix, bottom - iy], [right - ix, bottom - iy]];
+    let cover;
+    for (const [x, y] of points) {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || el.contains(hit) || hit.contains(el)) return undefined;
+      let found;
+      for (let at = hit; at && at.nodeType === 1 && !at.contains(el); at = at.parentElement) {
+        if (opaqueAt(at, x, y)) {
+          found = at;
+          break;
+        }
+      }
+      if (!found) return undefined;
+      cover ??= found;
+    }
+    return cover;
+  };
+
   for (const [id, el] of nodes) {
     if (!id) continue;
     if (!el) {
@@ -274,6 +357,11 @@ export function pageProbe(input) {
     const visible = rect.width > 0 && rect.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && effectiveOpacity(el) > 0;
     if (!visible) {
       out[id] = { present: false };
+      continue;
+    }
+    const cover = coverOf(el, rect);
+    if (cover) {
+      out[id] = { present: false, occludedBy: describe(cover) };
       continue;
     }
 
@@ -327,6 +415,63 @@ export function pageProbe(input) {
   const clipped = nodes.filter(([, el]) => el && ownText(el) && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible").map(([id]) => id);
   out["@page"] = { scrollW: document.scrollingElement?.scrollWidth ?? 0, innerW: innerWidth, clipped };
   return out;
+}
+
+/**
+ * Runs in the page before the probe: waits until every picture the page shows has arrived, so an element a
+ * state has just given a picture is not read absent. `<img>` elements with a source that are not complete
+ * (a lazy one outside the viewport is not waited for) and the `url()` background images of every element
+ * (loaded once more through `Image`, which the cache answers). Quiet means two looks 100 ms apart with
+ * nothing loading, so a picture set right after the first look is caught. Never longer than `timeoutMs`.
+ *
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ pending: number }>} how many pictures were still loading when it returned
+ */
+export async function waitForImages(timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, Math.max(0, ms)));
+  const backgrounds = new Map(); // url → { done, promise }
+  const offscreen = (img) => {
+    const r = img.getBoundingClientRect?.();
+    return Boolean(r) && (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth);
+  };
+  const arrived = (img) => (typeof img.decode === "function" ? img.decode().catch(() => {}) : new Promise((ok) => {
+    img.addEventListener?.("load", ok, { once: true });
+    img.addEventListener?.("error", ok, { once: true });
+  }));
+  const loading = () => {
+    const waits = [...(document.images ?? [])].filter((img) => (img.currentSrc || img.src) && !img.complete && !(img.loading === "lazy" && offscreen(img))).map(arrived);
+    if (typeof Image === "function") {
+      for (const el of document.querySelectorAll?.("*") ?? []) {
+        for (const match of String(getComputedStyle(el).backgroundImage ?? "").matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)) {
+          if (backgrounds.has(match[1])) continue;
+          const picture = new Image();
+          const entry = { done: false };
+          entry.promise = new Promise((ok) => {
+            picture.onload = picture.onerror = () => ok((entry.done = true));
+          });
+          picture.src = match[1];
+          backgrounds.set(match[1], entry);
+        }
+      }
+    }
+    for (const entry of backgrounds.values()) if (!entry.done) waits.push(entry.promise);
+    return waits;
+  };
+
+  let quiet = 0;
+  for (;;) {
+    const waits = loading();
+    const left = deadline - Date.now();
+    if (waits.length > 0 && left <= 0) return { pending: waits.length };
+    if (waits.length > 0) {
+      quiet = 0;
+      await Promise.race([Promise.all(waits), sleep(left)]);
+      continue;
+    }
+    if (++quiet >= 2 || left <= 0) return { pending: 0 };
+    await sleep(Math.min(100, left));
+  }
 }
 
 /**
