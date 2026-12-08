@@ -17,10 +17,14 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
     file order. Documented in `design-check.md`.
   - *Pictures before the probe.* The headless measurement waits for every `<img>` and `url()` background
     (at most 5 s) before it probes, so a picture a state has just set is not read absent.
-  - *Covered nodes.* An element wholly under an opaque element drawn above it reads absent, with
-    `occludedBy`: on a page by hit tests at five points, in a game by the ui tree's draw order (a filled
-    rectangle, or a picture or nine-slice that fills the screen). See-through dims, partial covers, nodes
-    inside the sheet and `pointer-events: none` stay present.
+  - *Covered nodes.* An element wholly under an opaque cover drawn above it reads absent, with
+    `occludedBy`. On a page: hit tests at five points, the cover an opaque background colour. In a game:
+    only inside one ui root, the cover a later filled rectangle at full alpha. Never a picture or a
+    nine-slice (usually a see-through overlay), never across roots (the tree's root order is not the draw
+    order: popups are listed first), never over a world view (a hosted view draws above its host's fill).
+    A full-screen popup over the room is not detected yet. See-through dims, partial covers, nodes inside
+    the sheet and `pointer-events: none` stay present.
+  - Images under `display: none` are not waited for.
 
 ## 0.100.0 (2026-12-05)
 

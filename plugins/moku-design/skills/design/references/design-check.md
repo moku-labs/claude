@@ -77,18 +77,23 @@ draws as a fill with a rim, built as a sprite, fails `drawn`, `fill` and `stroke
 exact. `line-height: normal` is measured on the face itself, never taken as 1.2 em.
 
 `present` is what a player sees. Before each probe the measurement waits for the page's pictures (every
-`<img>` with a source and every `url()` background, at most 5 s, then it probes anyway), so a picture a
-state has just set is not read absent. An element wholly under an opaque element drawn above it reads
-absent, with `occludedBy` naming the cover; the rule is conservative, so a doubtful case stays present:
+rendered `<img>` with a source and every `url()` background, at most 5 s, then it probes anyway), so a
+picture a state has just set is not read absent. An element wholly under an opaque element drawn above it
+reads absent, with `occludedBy` naming the cover; the rule is conservative, so a doubtful case stays present.
+A picture is never a cover on either side: a full-screen one is usually a see-through overlay (a vignette,
+rays, confetti).
 - On a page, the hit test at the element's centre and four points 2 px in from its corners: at every point
   the top element is not the element, inside it or holding it, and it or an ancestor that does not hold
-  the element paints an opaque background over the point (alpha 1, opacity 1; a picture only when it fills
-  the viewport). An element under a see-through dim, partly covered, inside the sheet, or invisible to the
-  hit test (`pointer-events: none`) stays present.
-- In a game, the ui tree's draw order (roots in layer order, children by `zIndex`, then child order; world
-  views under all ui): a later ui element that is not its own descendant, at full alpha, without a blend,
-  whose box holds the element's whole box, and that is a filled rectangle, or a picture or nine-slice
-  that fills the screen (a picture may be see-through around its art).
+  the element paints an opaque background colour over the point (alpha 1, opacity 1). An element under a
+  see-through dim, partly covered, inside the sheet, or invisible to the hit test (`pointer-events: none`)
+  stays present.
+- In a game, only inside one ui root: a later element of the same root (children by `zIndex`, then child
+  order) that is not its own descendant, a filled rectangle at full alpha without a blend, whose box holds
+  the element's whole box. Not detected yet: one root over another (a full-screen popup over the room),
+  because the ui tree lists popups first and screens bottom-first without saying which root is which, so
+  its root order is not the draw order (that needs the engine to expose each root's kind or layer); and
+  anything over a world view (`locate`), which may be hosted under a ui element and draw above its fill.
+  Such a case stays a deviation.
 
 The prototype does not change after capture, so the file is reused; `capture` keeps it unless the spec
 changed or `--force` is given. The inventory never depends on the build or on who runs the check.
