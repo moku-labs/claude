@@ -119,45 +119,52 @@ function withGlobals(globals, run) {
 
 describe("a node under a full-screen sheet (N3c)", () => {
   describe("in a game", () => {
-    const tree = { key: "screen", rect: { x: 0, y: 0, w: 390, h: 844 }, children: [
-      { key: "hud", type: "box", rect: { x: 0, y: 0, w: 390, h: 80 }, style: { fill: 0x223344 }, children: [
-        { key: "hud.coins", type: "box", rect: { x: 10, y: 10, w: 60, h: 40 }, style: { fill: 0x445566 }, children: [] },
-      ] },
-      { key: "book", type: "box", rect: { x: 0, y: 0, w: 390, h: 844 }, style: { nineSlice: "book-window" }, children: [
-        { key: "book.title", type: "box", rect: { x: 40, y: 100, w: 300, h: 40 }, style: { fill: 0x112233 }, children: [] },
-      ] },
-      { key: "close", type: "box", rect: { x: 330, y: 20, w: 40, h: 40 }, style: { fill: 0x998877 }, children: [] },
-      { key: "dim", type: "box", rect: { x: 0, y: 0, w: 390, h: 844 }, style: { fill: 0x000000, alpha: 0.5 }, children: [] },
-    ] };
-    const probe = (shown) => withGlobals({
+    const fill = (key, rect, style = {}, children = []) => ({ key, type: "box", rect, style: { fill: 0x223344, ...style }, children });
+    const FULL = { x: 0, y: 0, w: 390, h: 844 };
+    const probe = (shown, located = { x: 100, y: 400, w: 50, h: 50 }) => withGlobals({
       innerWidth: 390,
-      doors: { sources: { ui: "ui", locate: "locate" }, read: (_game, source) => (source === "ui" ? shown : { x: 100, y: 400, w: 50, h: 50 }) },
+      doors: { sources: { ui: "ui", locate: "locate" }, read: (_game, source) => (source === "ui" ? shown : located) },
       game: {},
       document: { querySelector: (selector) => (selector === "canvas" ? { getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 844 }) } : null), scrollingElement: null },
-    }, () => pageProbe({ elements: { "room.point": { game: { projection: "room", key: "point" } }, "hud.coins": { game: { key: "hud.coins" } }, "book.title": { game: { key: "book.title" } }, close: { game: { key: "close" } } }, reference: 390 }));
+    }, () => pageProbe({ elements: Object.fromEntries(["hud.coins", "sheet.title", "close", "confirm.yes", "board.cell"].map((key) => [key, { game: key === "board.cell" ? { projection: "board", key: "cell" } : { key } }])), reference: 390 }));
 
-    it("reads a world view and a ui node under the window absent, naming the window", () => {
-      const out = probe(tree);
-      assert.equal(out["room.point"].present, false);
-      assert.equal(out["room.point"].occludedBy, "book");
+    // One root: the hud, then a full-screen solid sheet with its title, then a close button over the sheet
+    const board = fill("board", FULL, { fill: undefined }, [
+      fill("hud", { x: 0, y: 0, w: 390, h: 80 }, {}, [fill("hud.coins", { x: 10, y: 10, w: 60, h: 40 })]),
+      fill("sheet", FULL, { fill: 0xfaf0dc }, [fill("sheet.title", { x: 40, y: 100, w: 300, h: 40 })]),
+      fill("close", { x: 330, y: 20, w: 40, h: 40 }),
+    ]);
+
+    it("reads a node under a solid rectangle drawn later in the same root absent, naming it", () => {
+      const out = probe(board);
       assert.equal(out["hud.coins"].present, false);
-      assert.equal(out["hud.coins"].occludedBy, "book");
+      assert.equal(out["hud.coins"].occludedBy, "sheet");
     });
 
-    it("keeps what is inside the window, drawn after it, or only under a see-through dim", () => {
-      const out = probe(tree);
-      assert.equal(out["book.title"].present, true);
+    it("keeps what is inside the cover, drawn after it, or only under a see-through dim", () => {
+      const out = probe(board);
+      assert.equal(out["sheet.title"].present, true);
       assert.equal(out.close.present, true);
-      const open = probe({ ...tree, children: tree.children.filter((child) => child.key !== "book") });
-      assert.equal(open["room.point"].present, true, "the half-transparent dim hides nothing");
-      assert.equal(open["hud.coins"].present, true);
+      const dimmed = { ...board, children: [board.children[0], fill("dim", FULL, { fill: 0, alpha: 0.5 })] };
+      assert.equal(probe(dimmed)["hud.coins"].present, true);
     });
 
-    it("counts a picture as a cover only when it fills the screen; a solid shape covers what it holds", () => {
-      const small = { ...tree, children: [tree.children[0], { key: "badge", type: "image", rect: { x: 0, y: 0, w: 100, h: 100 }, style: {}, local: { texture: "star" }, children: [] }] };
-      assert.equal(probe(small)["hud.coins"].present, true, "a sprite may be transparent around its art");
-      const panel = { ...tree, children: [tree.children[0], { key: "panel", type: "box", rect: { x: 0, y: 0, w: 200, h: 120 }, style: { fill: 0xffffff }, children: [] }] };
-      assert.equal(probe(panel)["hud.coins"].occludedBy, "panel");
+    it("never compares across roots: the read order of roots is not their draw order (popups come first)", () => {
+      const confirm = fill("confirm", { x: 40, y: 300, w: 310, h: 200 }, {}, [fill("confirm.yes", { x: 60, y: 420, w: 120, h: 50 })]);
+      assert.equal(probe({ key: undefined, type: "screen", rect: FULL, children: [confirm, fill("roomBg", FULL)] })["confirm.yes"].present, true);
+      assert.equal(probe({ key: undefined, type: "screen", rect: FULL, children: [confirm, fill("settings", FULL, { fill: 0xffffff })] })["confirm.yes"].present, true);
+    });
+
+    it("never covers a world view: a view can be hosted under a ui element and draw above its fill", () => {
+      const frame = { key: undefined, type: "screen", rect: FULL, children: [fill("boardFrame", { x: 0, y: 200, w: 390, h: 500 })] };
+      assert.equal(probe(frame)["board.cell"].present, true);
+    });
+
+    it("never takes a picture or a nine-slice as a cover, even one that fills the screen", () => {
+      const rays = { ...board, children: [board.children[0], { key: "rays", type: "image", rect: FULL, style: {}, local: { texture: "rays" }, children: [] }] };
+      assert.equal(probe(rays)["hud.coins"].present, true, "a full-screen picture is usually a see-through overlay");
+      const window = { ...board, children: [board.children[0], { key: "book", type: "box", rect: FULL, style: { nineSlice: "book-window" }, children: [] }] };
+      assert.equal(probe(window)["hud.coins"].present, true);
     });
   });
 
@@ -222,6 +229,13 @@ describe("a node under a full-screen sheet (N3c)", () => {
       assert.equal(probe([half, point, room, body]).point.present, true, "the right half of the node still shows");
     });
 
+    it("never takes a picture as a cover, even one that fills the viewport (a vignette, rays, confetti)", () => {
+      const vignette = node("IMG", { x: 0, y: 0, w: 390, h: 844 }, {}, body);
+      const canvas = node("CANVAS", { x: 0, y: 0, w: 390, h: 844 }, {}, body);
+      const rays = node("DIV", { x: 0, y: 0, w: 390, h: 844 }, { backgroundImage: "url(rays.png)" }, body);
+      for (const overlay of [vignette, canvas, rays]) assert.equal(probe([overlay, point, room, body]).point.present, true, overlay.tagName);
+    });
+
     it("keeps a node the hit test cannot see (pointer-events: none) present", () => {
       point.style.pointerEvents = "none";
       try {
@@ -239,6 +253,14 @@ describe("images before the probe (N3b)", () => {
     const img = { get complete() { return done; }, currentSrc: "anna.png", src: "anna.png", decode: () => new Promise((ok) => setTimeout(() => { done = true; ok(); }, 120)) };
     const result = await withGlobals({ document: { images: [img], querySelectorAll: () => [] }, getComputedStyle: () => ({ backgroundImage: "none" }) }, () => waitForImages(2000));
     assert.equal(done, true);
+    assert.equal(result.pending, 0);
+  });
+
+  it("does not wait for an image that is not rendered (inside a display: none box)", async () => {
+    const hidden = { complete: false, loading: "lazy", currentSrc: "later.png", src: "later.png", getClientRects: () => [], decode: () => new Promise(() => {}) };
+    const started = Date.now();
+    const result = await withGlobals({ document: { images: [hidden], querySelectorAll: () => [] }, getComputedStyle: () => ({ backgroundImage: "none" }) }, () => waitForImages(2000));
+    assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
     assert.equal(result.pending, 0);
   });
 
