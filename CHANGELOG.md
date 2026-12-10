@@ -5,7 +5,7 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
 ## 0.101.0 (2026-12-07)
 
 Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К1, К3, К6, К7, Р1, П1). Takes
-0.101.0 because #125 takes 0.100.1.
+0.101.0 because #127 took 0.100.2 and #125 takes 0.100.3.
 
 ### Added
 - **`moku:check` Check 8, machine hygiene** (`lib/check/hygiene.mjs`, read-only, a few seconds, no walk of the
@@ -36,6 +36,30 @@ Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К
 ### Known gap
 - Art in LFS needs an LFS-fetch option in `@moku-labs/ci` `app-deploy.yml` (v1.5.12 checks out without LFS
   objects, and `build` packs the art), so it is a later step. CI reads no baseline picture, so it builds.
+
+## 0.100.2 (2026-12-08)
+
+### Fixed
+- **moku-design fidelity check (R2)**, four gaps Behind the Pact found in its part-1 design checks:
+  - *Absent by decision.* An element missing on the build whose absence a deviation accepts (one naming its
+    `present` row at that size and state) no longer leaves every other row of it `unmeasured`: they are rows
+    by decision naming that deviation (`absent by decision D36`). Pending → open; rejected → unmeasured as
+    before; a missing element no deviation names stays unmeasured. Replayed on the game's own files, the
+    part-1 unit goes from FAIL (270 unmeasured, all `board.order1.name`) to PASS.
+  - *The most specific deviation wins.* A row several deviations name was answered by the first in the file,
+    so a broad one (answered `other`) shadowed later narrow accepted ones. Now: most constraints (element
+    alone, property, sizes, states), then fewest listed values, then accepted over any other answer, then
+    file order. Documented in `design-check.md`.
+  - *Pictures before the probe.* The headless measurement waits for every `<img>` and `url()` background
+    (at most 5 s) before it probes, so a picture a state has just set is not read absent.
+  - *Covered nodes.* An element wholly under an opaque cover drawn above it reads absent, with
+    `occludedBy`. On a page: hit tests at five points, the cover an opaque background colour. In a game:
+    only inside one ui root, the cover a later filled rectangle at full alpha. Never a picture or a
+    nine-slice (usually a see-through overlay), never across roots (the tree's root order is not the draw
+    order: popups are listed first), never over a world view (a hosted view draws above its host's fill).
+    A full-screen popup over the room is not detected yet. See-through dims, partial covers, nodes inside
+    the sheet and `pointer-events: none` stay present.
+  - Images under `display: none` are not waited for.
 
 ## 0.100.0 (2026-12-05)
 
