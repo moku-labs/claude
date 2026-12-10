@@ -237,7 +237,7 @@ describe("hygiene: a project on disk", () => {
 
   it("the undo line downloads a baseline the lane pulled while the smudge was skipped", { skip: !HAS_LFS && "git-lfs is not installed" }, () => {
     const up = realpathSync(mkdtempSync(join(tmpdir(), "moku-hygiene-up-")));
-    execFileSync("git", ["init", "-q", "--bare", up]);
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", up]);
     const { root, git } = repo({
       ".gitattributes": "tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text\n",
       "tests/visual/baselines/home/rest/screen.webp": noise(4096),
@@ -282,7 +282,20 @@ describe("hygiene: a project on disk", () => {
 
   it("says when .gitattributes uses LFS and the repository has no LFS filters", { skip: !HAS_LFS && "git-lfs is not installed" }, async () => {
     const { root } = repo({ ".gitattributes": "*.webp filter=lfs diff=lfs merge=lfs -text\n" });
-    const findings = await hygiene({ root, home: root, tempRoots: [], freeBytes: 80 * GIB });
+    // A machine-wide `git lfs install` (a developer's ~/.gitconfig, the CI image's /etc/gitconfig) sets the filters for
+    // every repository, so the repository has none of its own only when git reads no global or system config
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+    process.env.GIT_CONFIG_GLOBAL = join(root, "no-global-gitconfig");
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    let findings;
+    try {
+      findings = await hygiene({ root, home: root, tempRoots: [], freeBytes: 80 * GIB });
+    } finally {
+      for (const [key, name] of [["global", "GIT_CONFIG_GLOBAL"], ["nosystem", "GIT_CONFIG_NOSYSTEM"]]) {
+        if (saved[key] === undefined) delete process.env[name];
+        else process.env[name] = saved[key];
+      }
+    }
     const lfs = byId(findings, "git-lfs");
     assert.equal(lfs.level, "warn");
     assert.equal(lfs.hint, "git lfs install --local");
