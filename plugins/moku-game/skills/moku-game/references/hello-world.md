@@ -89,7 +89,7 @@ uses the style `digits` brings `ui.font-digits` itself. For another face, build 
 
 ```
 package.json  tsconfig.json  vitest.config.ts  biome.json  .oxlintrc.json  lefthook.yml  .gitignore
-.mcp.json  .claude/launch.json
+.gitattributes  .mcp.json  .claude/launch.json
 .github/workflows/ci.yml
 index.ts  config.ts  game.ts
 core/{state.ts, kit.ts}
@@ -104,6 +104,7 @@ tests/visual/baselines/home/{rest,tapped}/{state.json, describe.json}**
 ```
 
 `**` written by the first `bun run test:visual`. Commit them: they are what the next run compares with.
+A pixel run adds `screen.webp` beside them, which goes to Git LFS (`.gitattributes` below).
 
 `*` written by `bun run keys`. Commit them; `build` runs `moku-game keys --check` first, so CI keeps them
 honest. `.moku/` (the dev page, the page of `moku-game visual`, the editor's captures, the Tauri project)
@@ -142,7 +143,8 @@ Init writes the tooling files of `tooling-config.md`, current lint stack: Biome 
 | `package.json`, `tsconfig.json` | The two below. |
 | `vitest.config.ts`, `lefthook.yml` | The two below. |
 | `biome.json`, `.oxlintrc.json` | The tooling file with the edits below. |
-| `.gitignore` | The tooling file plus `.moku` and `dist-native`. `moku-game dev` warns until `.moku/` is in it. |
+| `.gitignore` | The tooling file plus `.moku`, `dist-native` and the two leftovers of a failed pixel run (below). `moku-game dev` warns until `.moku/` is in it. |
+| `.gitattributes` | New: the baseline pictures of the visual tests go to Git LFS (below). |
 | `bunfig.toml` | Not written. A game has none; the engine writes its own under `.moku/`. Pin with `bun add --exact`. |
 | `tsconfig.build.json`, `tsdown.config.ts` | Not written. `moku-game build` builds the game. |
 | `CLAUDE.md` | The game variant below, in "CLAUDE.md". |
@@ -276,12 +278,13 @@ number; when honest tests leave the logic under 90%, list the uncovered lines an
 
 ```yaml
 # lefthook.yml
+# Light hooks: a commit formats and lints the staged files, a push typechecks and checks the keys.
+# Everything slow (the whole test suite, the visual tests, the build) runs in CI and in the optional
+# night run, never in a hook. The hooks are never skipped: no --no-verify, no LEFTHOOK=0.
 pre-commit:
   skip:
     - run: test ! -d node_modules
   jobs:
-    - name: build
-      run: bun run build
     - name: biome-format
       glob: "*.{ts,tsx,js,mjs,cjs,json,jsonc}"
       run: bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true --colors=off {staged_files}
@@ -289,18 +292,97 @@ pre-commit:
     - name: oxlint-check
       glob: "*.{ts,tsx,js,mjs,cjs}"
       run: bunx oxlint --no-error-on-unmatched-pattern {staged_files}
+
+# lefthook also runs the Git LFS pre-push from here (skip_lfs stays false), which uploads the pictures.
+pre-push:
+  parallel: true
+  skip:
+    - run: test ! -d node_modules
+  jobs:
     - name: typecheck
       run: bun run typecheck
-    - name: test
-      run: bun run test
-    - name: visual
-      run: bun run test:visual
+    - name: keys
+      run: bunx moku-game keys --check
 ```
 
-This is the app variant of the tooling hook. The package hook runs `validate`, `test:unit` and
-`test:integration`; a game has none of them. `--no-error-on-unmatched-pattern` keeps the hook quiet
-when every staged file is ignored, for example `generated/`. The `visual` job is the headless leg: it
-needs no browser and takes under a second here.
+Nothing a commit or a push waits for may take more than a few seconds, so this is lighter than the app
+variant of the tooling hook. The whole `test:coverage` and `build` run in CI on every pull request; the
+whole `test`, `test:visual` and `build` run in the night run, when the game keeps one ("A night run"
+below); the playtest station runs the tests and visual tests of what a change touched.
+`--no-error-on-unmatched-pattern` keeps the hook quiet when every staged file is ignored, for example
+`generated/`. Keep a `pre-push` block whatever its jobs: lefthook runs `git lfs pre-push` from it, and
+without it a push leaves the LFS files behind.
+
+## .gitattributes and Git LFS
+
+The baseline pictures of the visual tests live in Git LFS from the first commit. A WebP does not delta,
+so every re-recorded `screen.webp` adds its whole size to the history: one game reached a 4.49 GiB `.git`,
+3.16 GB of it the history of `screen.webp` (4 653 versions). With LFS the history keeps a 130-byte pointer
+per version, and only the files of a checkout are downloaded.
+
+```gitattributes
+# The baseline pictures of the visual tests in Git LFS: WebP does not delta, so each re-record would add
+# the whole picture to the history. One pattern for every baseline variant the engine writes there
+# (screen.webp, screen.webgl.webp); the actual/diff leftovers, the .packed ones included, are git-ignored
+# and never committed.
+# state.json, describe.json, the art, sound and fonts stay in plain git.
+tests/visual/baselines/**/screen*.webp filter=lfs diff=lfs merge=lfs -text
+```
+
+- Every machine that clones the game needs `git-lfs`. Init checks it (`git lfs version`) and runs
+  `git lfs install --local` in the game: the filters go into the game's `.git/config`, never into the
+  global `~/.gitconfig`. Without `git-lfs` init stops and says how to install it: `brew install git-lfs`
+  on macOS, `sudo apt install git-lfs` on Debian or Ubuntu, otherwise https://git-lfs.com. A fresh clone
+  runs `git lfs install --local` once, then `git lfs pull`.
+- A checkout without the LFS objects holds pointer files in place of the baselines: `moku-game visual`
+  refuses with a clear message (engine 0.15.255). CI reads no baseline picture (it runs no pixel leg), so
+  its checkout without LFS still builds.
+- **Art, sound and fonts stay in plain git for now.** The CI workflow of `@moku-labs/ci` (`app-deploy.yml`,
+  v1.5.12) checks out without LFS objects, and `build` packs the art. Moving art to LFS waits for an
+  LFS-fetch option in moku-labs/ci; it is a later step. A lane that `moku:check` switched to pointers runs its `undo` line
+  first, or its art would become pointers too.
+- GitHub gives 10 GiB of LFS storage and 10 GiB of download a month for free. A re-recorded baseline is a
+  new object, so re-record only for an intended change.
+- An existing game with pictures already in its history moves them with `references/lfs-history.md`.
+
+`.gitignore` also gets the two files a failed pixel run leaves beside a baseline (`screen.actual.webp`,
+`screen.diff.webp`, and their `.packed` and `.webgl` forms). A night checkout with them untracked once
+could not switch to `main`, and two of them were committed by mistake.
+
+```gitignore
+# What a failed pixel run leaves beside a baseline: never committed
+screen*.actual*.webp
+screen*.diff*.webp
+```
+
+## A night run (optional)
+
+Init writes no night run. When the person wants the slow checks run every night on their machine, add
+`tools/night.sh` and the script `"night": "sh tools/night.sh"`:
+
+```sh
+#!/bin/sh
+# The slow checks of the game, once a night or by hand (bun run night). Every step runs even when an
+# earlier one is red; the exit code is 1 when any step was red. The log: .planning/night/<date>.log
+set -u
+cd "$(dirname "$0")/.." || exit 1
+log=".planning/night/$(date +%F).log"
+mkdir -p .planning/night
+red=0
+for step in typecheck lint test:coverage test:visual build; do
+  echo "== $step" >>"$log"
+  if bun run "$step" >>"$log" 2>&1; then echo "ok  $step" >>"$log"; else echo "RED $step" >>"$log"; red=1; fi
+done
+exit "$red"
+```
+
+- Run it in a checkout of its own on `main` (`git worktree add --detach ../<game>-night main`), never in
+  a checkout someone works in. Schedule it with `crontab -e`:
+  `30 2 * * * cd /abs/path/<game>-night && git fetch -q && git checkout -q --detach origin/main && sh tools/night.sh`.
+- A game with the pixel leg adds `bun run test:visual --pixels` as a step: Mac only, with
+  `playwright-core`. The browser runs headless with a mock keychain, so no window and no keychain prompt.
+- On a machine several sessions share, the night is one more heavy run: start it when nothing else
+  builds.
 
 ## Claude Code files
 
@@ -410,7 +492,9 @@ play. After a change a player can see, look at it in the editor and show it, bef
 ## Testing
 
 - Headless tests in `tests/integration/` and `features/<name>/__tests__/`: `*.test.ts`
-- Visual tests in `tests/visual/*.visual.ts`, listed in `tests/visual/index.ts`. The baselines in `tests/visual/baselines/` are committed
+- Visual tests in `tests/visual/*.visual.ts`, listed in `tests/visual/index.ts`. The baselines in `tests/visual/baselines/` are committed; the pictures (`screen.webp`) go to Git LFS through `.gitattributes`
+- Hooks stay light: a commit formats and lints, a push typechecks and checks the keys. The whole suite, the visual tests and the build run in CI (and the night run, when there is one)
+- Git LFS holds the baseline pictures (`tests/visual/baselines/**/screen*.webp`); art, sound and fonts stay in plain git. A clone needs `git-lfs`: `git lfs install --local`, then `git lfs pull`
 - Prepared saves in `tests/scenarios/<name>.ts`, opened with `?player=<name>`
 - 90% coverage threshold on the logic. The `.tsx` views are not counted
 ```

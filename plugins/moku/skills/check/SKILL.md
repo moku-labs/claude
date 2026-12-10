@@ -1,6 +1,6 @@
 ---
 name: check
-description: Runs diagnostics on a Moku project and on the moku plugin installation — project type, environment (moku-rails, node, bun), tooling files, which packs are installed against what the project actually uses, planning state, plugin health, and a build smoke check. Use when something is misconfigured, when setup needs confirming, or when the user asks what is wrong.
+description: Runs diagnostics on a Moku project and on the moku plugin installation — project type, environment (moku-rails, node, bun), tooling files, which packs are installed against what the project actually uses, planning state, plugin health, a build smoke check, and machine hygiene (free disk, native caches and leftovers, big scratchpads, LFS pictures in worktrees, the editor MCP switched off, binaries outside LFS). Use when something is misconfigured, when setup needs confirming, or when the user asks what is wrong.
 when_to_use: Diagnosing a Moku project or the moku plugin installation. Read-only except where a subcommand says otherwise.
 argument-hint: "[verbose|self-test|graph|status|astra|usage|plugin <name>|diff <name>]"
 allowed-tools: Read, Bash, Glob, Grep, Agent
@@ -22,8 +22,8 @@ committed.
 
 | `$ARGUMENTS` | Runs |
 |---|---|
-| (empty) | Checks 1–7 below, summary only |
-| `verbose` | Checks 1–7 with full detail per check |
+| (empty) | Checks 1–8 below, summary only |
+| `verbose` | Checks 1–8 with full detail per check |
 | `self-test` | Validates the moku plugin installation instead of the project |
 | `graph` | Mermaid diagrams: dependencies, event flow, waves (frameworks) |
 | `status` | Compact plugin overview |
@@ -127,6 +127,29 @@ under 50 lines, `README.md` present, `__tests__/` present. Report name, tier ass
   `INFO: project is below the Moku target stack (v4; current stack TypeScript 7, legacy TypeScript 6) — run /moku:upgrade`
   with the one-line diff. Do not fix it here; `upgrade` owns that.
 
+## Check 8 — machine hygiene
+
+What fills the disk and what slows a session, measured by one read-only script in a few seconds:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/lib/check/hygiene.mjs" --root "$PWD"   # from the project root; --json for the raw findings
+```
+
+| Line | Reads | Level |
+|---|---|---|
+| Disk | free space on the project's volume | yellow under 30 GiB, red under 15 GiB |
+| Native cache | `~/Library/Caches/moku-native`, per game, when it exists | info |
+| Native targets | `target` folders under `.moku/tauri*` of every worktree of the repository: left from before the shared native cache | warn |
+| Scratchpads | session folders over 1 GiB under the `claude-*` folders of the system temp roots | warn |
+| LFS pictures | linked worktrees that hold real baseline `screen*.webp` instead of LFS pointers, each with a `pointers` line that makes it keep pointers (it refuses while the baselines folder has uncommitted changes and stages nothing else) and an `undo` line (the main checkout and a `*-night` checkout need the pictures and are left out); also `git-lfs` missing or not set up while `.gitattributes` uses LFS | info; warn / red for git-lfs |
+| Editor MCP | `moku-editor` in `disabledMcpjsonServers` of a checkout's `.claude/settings.local.json` while `.mcp.json` has it | warn |
+| Binaries | pictures, sound, fonts and archives tracked in plain git at `HEAD`: count, total and the biggest five. Art in plain git is expected for now | info |
+
+Copy its lines into the report under `Hygiene:`. Every line only names; nothing is deleted, moved or
+written, and neither do you: a removal is the person's, by hand, after they read the line. A red disk
+means no native build until there is room. A game's old picture history moves to LFS with the `moku-game`
+reference `lfs-history.md`, on the person's word.
+
 ## Output
 
 ```
@@ -143,6 +166,8 @@ Plugins:       [OK] 5 plugins (2 Nano, 1 Micro, 2 Standard)
 Types:         [PASS] bun run typecheck clean
 Lint:          [PASS] zero warnings
 Dependencies:  [OK] @moku-labs/core@0.1.3
+Hygiene:       [WARN] Disk: 22.4 GiB free (yellow under 30 GiB, red under 15 GiB)
+               [WARN] Scratchpads: 1 session folder over 1.0 GiB, 4.8 GiB in all
 
 Issues:
 - WARNING: plugin "cache" has no __tests__/ directory
@@ -254,4 +279,4 @@ echo "agents:   $(ls ${CLAUDE_PLUGIN_ROOT}/agents/*.md 2>/dev/null | wc -l | tr 
 
 `spec/` and `sandbox/` are index-and-fetch: near zero tokens until an agent opens a file. The real
 cost is the validator fan-outs. Claude Code's own `/usage` shows the per-category breakdown. Then
-stop; do not run Checks 1–7.
+stop; do not run Checks 1–8.

@@ -240,7 +240,10 @@ default is in `plugin-index.md` "Game shell". The whole shell is `docs/shell.md`
    tooling set. TypeScript `6.0.3`.
 3. Write the tooling files a game changes: `tsconfig.json` (`jsx`, `jsxImportSource`, the layer `paths`),
    `vitest.config.ts` (the same aliases), `biome.json`, `.oxlintrc.json` (the eleven `moku-game/*` rules),
-   `lefthook.yml`, `.gitignore` with `.moku` and `dist-native`.
+   `lefthook.yml` (light: format and lint on commit, typecheck and keys on push), `.gitignore` with `.moku`,
+   `dist-native` and the pixel run's `screen*.actual*.webp` / `screen*.diff*.webp`, and `.gitattributes`
+   that puts the baseline pictures `tests/visual/baselines/**/screen*.webp` in Git LFS (`git lfs install --local`,
+   never global); art, sound and fonts stay in plain git.
 4. Copy the body font into `shared/assets/` and its licence beside the folder.
 5. Write `config.ts`, `core/`, `shared/`, `features/`, `game.ts`, `index.ts`, `tests/`.
 6. `bun run keys`. It writes `generated/`, the dev manifest `generated/manifest.json` included; nothing typechecks before it.
@@ -625,6 +628,7 @@ per 150 s track, a short gap at every loop).
 - Scaffold of the minimal screen game: [`references/hello-world.md`](references/hello-world.md).
 - The editor from the browser pane: [`references/editor.md`](references/editor.md).
 - Simulator and device: [`references/device.md`](references/device.md).
+- Moving an existing game's picture history into Git LFS: [`references/lfs-history.md`](references/lfs-history.md).
 - App shape rubric: load `moku:moku-core` and read `references/moku-idioms.md` under its base directory.
 - The whole shell: `docs/shell.md` of the engine, or the "The game shell" section of `llms.txt`.
 - Testing protocol: the `moku:moku-testing` skill. Native: `moku-native:moku-native`. System: `moku-system:moku-system`.

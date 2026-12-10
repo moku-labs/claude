@@ -91,6 +91,18 @@ under `src/` are left alone. Stop on anything but an explicit yes.
 Run `git init "$ABSOLUTE_PROJECT_PATH"` only when `.git` is absent. Re-initializing an existing
 repository can damage its hooks.
 
+A game keeps the baseline pictures of its visual tests in Git LFS from the first commit (`hello-world.md` →
+".gitattributes and Git LFS"). Check `git lfs version` first. When it fails, stop and say how to install
+it: `brew install git-lfs` on macOS, `sudo apt install git-lfs` on Debian or Ubuntu, otherwise
+https://git-lfs.com; continue once the person has it. Then:
+
+```bash
+git -C "$ABSOLUTE_PROJECT_PATH" lfs install --local
+```
+
+Always `--local`: it writes the filters into the game's own `.git/config`. Plain `git lfs install` writes
+the person's global `~/.gitconfig`, which init never touches. The other types skip this.
+
 ## Step 3 — scaffold
 
 Follow `${CLAUDE_PLUGIN_ROOT}/skills/init/references/scaffold.md`. It holds the file-by-file
@@ -100,7 +112,8 @@ procedure, the per-type source templates, and the verification checklist. In sho
 2. Write the tooling files. They are identical for all three types.
 3. Write the directory skeleton and source templates for the chosen type.
 4. Write the release plumbing (Step 4 below).
-5. `bun install`, `bunx lefthook install`, `bun run format`.
+5. `bun install`, `bunx lefthook install`, `bun run format`. A game ran `git lfs install --local` in
+   Step 2, before `lefthook install`, so lefthook takes over the LFS hooks.
 
 A game takes its sources from the `moku-game` pack: load the `moku-game:moku-game` skill and follow
 `references/hello-world.md` under the base directory it prints. A game installs the exact versions that
