@@ -328,15 +328,18 @@ function inventoryElements(expected) {
  */
 function lookList(expected, actual, rows) {
   const failing = new Set(rows.filter((row) => row.result !== "pass" && row.result !== "decision").map((row) => `${row.el}|${row.size}|${row.state}`));
+  const checked = new Set(rows.map((row) => row.el));
   const items = [];
   for (const size of expected.spec.sizes) {
     for (const state of expected.spec.states) {
+      // Only the elements that pass here are looked at; a size × state with none decodes no shot (R3a)
+      const looked = Object.entries(expected.values[size.id]?.[state.id] ?? {}).filter(([id, element]) => id !== PAGE && element.present && checked.has(id) && !failing.has(`${id}|${size.id}|${state.id}`));
+      if (looked.length === 0) continue;
       const shotE = readPng(join(checkDir, "expected", size.id, `${state.id}.png`));
-      const shotA = readPng(join(files.shots, size.id, `${state.id}.png`));
+      const shotA = shotE && readPng(join(files.shots, size.id, `${state.id}.png`));
       if (!shotE || !shotA) continue;
 
-      for (const [id, element] of Object.entries(expected.values[size.id]?.[state.id] ?? {})) {
-        if (id === PAGE || !element.present || failing.has(`${id}|${size.id}|${state.id}`) || !rows.some((row) => row.el === id)) continue;
+      for (const [id, element] of looked) {
         const diff = boxDiff(shotE, shotA, element);
         if (diff !== undefined && diff >= 20) items.push({ el: id, size: size.id, state: state.id, diff });
       }

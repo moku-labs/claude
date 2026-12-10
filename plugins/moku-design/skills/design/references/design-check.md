@@ -53,7 +53,11 @@ A generated image is on neither side. It is compared to nothing.
   restores the live bookmark with the patch merged in; then `{ "command": "answer", "input": { "intent": "casefile" } }`,
   `{ "command": "tap", "input": { "key": "caseSlot:03" } }`. A command the game refuses while a node is still
   entering is retried for 10 s; a step that must wait out a delay of the game's own (taps ignored while a
-  sheet opens) carries `"wait": <ms>`. A key may be a list (`["caseList:ep01", "caseList:mist"]`): the first
+  sheet opens) carries `"wait": <ms>`. The commands run once the game's graph stands at its first node (its
+  boot takes real time). Before each `step` the scene's fetch is waited for and, on a paused game, the
+  frames its textures upload on are given one at a time (`game.warming`, at most 5 s), so the step's own
+  frames count from a scene that exists: `pause` and one `step` with the frames the motion needs reach a
+  loading screen at rest, with no wait in the recipe. A key may be a list (`["caseList:ep01", "caseList:mist"]`): the first
   on screen. In a game whose text faces are asset keys, `"build": { "fonts": { "<key>": { "family": …, "weight": … } } }`
   names the face behind each key. The builder of the unit writes these `build` entries: it knows its keys.
 
@@ -87,13 +91,15 @@ rays, confetti).
   the element paints an opaque background colour over the point (alpha 1, opacity 1). An element under a
   see-through dim, partly covered, inside the sheet, or invisible to the hit test (`pointer-events: none`)
   stays present.
-- In a game, only inside one ui root: a later element of the same root (children by `zIndex`, then child
-  order) that is not its own descendant, a filled rectangle at full alpha without a blend, whose box holds
-  the element's whole box. Not detected yet: one root over another (a full-screen popup over the room),
-  because the ui tree lists popups first and screens bottom-first without saying which root is which, so
-  its root order is not the draw order (that needs the engine to expose each root's kind or layer); and
-  anything over a world view (`locate`), which may be hosted under a ui element and draw above its fill.
-  Such a case stays a deviation.
+- In a game, the cover is a filled rectangle at full alpha without a blend whose box holds the element's
+  whole box, drawn above it: a later element of the same ui root (children by `zIndex`, then child order)
+  that is not its own descendant, or any element of a root whose `draw` number is greater (a full-screen
+  window over the room). `draw` is on every root node of `game.ui` and on the `game.locate` answer of a
+  world view, from `@moku-labs/game` 0.15.260 on (E22): higher draws on top. A world view is covered only by
+  a root drawn above it: inside its own root a view may be hosted under a ui element and draw above its
+  fill. Two roots with the same number (a root laid out in another's slot) never cover each other. On an
+  older engine, with no `draw`, only the rule inside one root holds and no view is covered: the tree lists
+  popups first and screens bottom-first, which is not the draw order. Such a case stays a deviation there.
 
 The prototype does not change after capture, so the file is reused; `capture` keeps it unless the spec
 changed or `--force` is given. The inventory never depends on the build or on who runs the check.
