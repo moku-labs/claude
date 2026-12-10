@@ -141,11 +141,16 @@ function ghProblem(error) {
 }
 
 /**
+ * The project's default branch, read from the local refs only. Status uses it to read CI; the scoped close
+ * uses it to find where a merge of main into the change's branch begins.
+ *
  * @param {string} root
  * @returns {string} the branch `origin/HEAD` points at; without it `main`, or `master` when only that one
  *   exists on origin. No network: status runs inside hooks.
+ * @example
+ * defaultBranch(root); // "main" (origin/HEAD -> origin/main, or no origin at all)
  */
-function defaultBranch(root) {
+export function defaultBranch(root) {
   const git = (/** @type {string[]} */ ...args) => {
     try {
       return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();

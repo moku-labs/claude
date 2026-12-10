@@ -86,7 +86,14 @@ runs the whole script that is zero extra runs; without one it is one run for all
    mention of `testReuse` the rails cannot read there (no frontmatter, `testReuse : off`, indented) warns.
 3. **`closeTests: related`**, when the project sets it in `.claude/moku.local.md`: the `typecheck` and
    `lint` scripts (each when it exists), then `vitest run --changed <startCommit>`: the tests Vitest relates
-   to everything that changed since the change was opened, committed or not. A red step refuses. The run
+   to everything that changed since the change was opened, committed or not. Once the branch has merged a
+   main that moved on since the open, the base is the merge-base with main instead (the default branch, as
+   `origin/<branch>` or `<branch>`), so what main brought in is not counted; the line then names the ref,
+   `since <hash> (merge-base with origin/main)` or `(merge-base with main)`. A merge-base that reaches one of
+   the lane's own commits keeps the start commit. A rebase onto main, or a fast-forward merge of main at any
+   point (even before the lane's first commit), puts main's commits on the lane's own line, so the start
+   commit stays and the related run can again take in all that main gained. Bring main in with
+   `git merge --no-ff origin/main`. If git cannot list the commits to check, the start commit stays too. A red step refuses. The run
    goes to the log as a part (`subset`), so it never stands for the whole script. It falls back to the
    whole script, and says why, when no test is related, when the output has no totals, when the test
    script is not one `vitest run`, or when the change has no start commit. The whole script then runs once
