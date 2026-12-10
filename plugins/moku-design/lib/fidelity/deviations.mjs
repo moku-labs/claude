@@ -14,7 +14,8 @@
  *   "decision": null | { "answer": "accept" | "reject" | "other", "words": "…", "by": "person | design-context §9", "at": "…" } }] }
  * ```
  * `asked` is when the question was raised, which is before the replacement exists. A pending deviation keeps
- * its rows open and the verdict FAIL; an accepted one turns them into rows by decision.
+ * its rows open and the verdict FAIL; an accepted one turns them into rows by decision. When several name one
+ * row, the most specific answers it (`pickDeviation` in compare.mjs; the rule is in the design-check reference).
  */
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
