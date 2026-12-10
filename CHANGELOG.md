@@ -22,8 +22,9 @@ Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/cha
     in flight are waited for, and on a paused game the frames its textures upload on (`game.warming`) are
     given one at a time with a browser frame after each, as the engine's visual runner does; then the step's
     own frames run back to back. Before the probe a running game is given the frames its upload takes. Each
-    wait at most 5 s. Behind the Pact's loading-logo unit with only `pause` and one 40-frame `step` per state
-    (no 2.5 s wait): 9 false fails before, PASS 125/125 now, and the process exits by itself.
+    wait at most 5 s, and at most 30 stepped frames; when a wait gives up with textures still owed, the check
+    says so on stderr, with the frames it stepped. Behind the Pact's loading-logo unit with only `pause` and one 40-frame `step` per state
+    (no 2.5 s wait): 9 false fails before, PASS 125/125 now (306 s), and the process exits by itself.
 
 ## 0.100.3 (2026-12-10)
 

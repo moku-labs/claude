@@ -186,7 +186,11 @@ async function settle(page, run, network) {
     if (step.command === "step") {
       // The frames of a step count from a scene whose textures are on the GPU (R3b): see `waitForTextures`
       await network?.quiet(NETWORK_MS);
-      await page.evaluate(waitForTextures, { timeoutMs: TEXTURES_MS, deltaMs: Number(step.input?.deltaMs ?? 16), step: true }).catch(() => {});
+      const textures = await page
+        .evaluate(waitForTextures, { timeoutMs: TEXTURES_MS, deltaMs: Number(step.input?.deltaMs ?? 16), step: true, maxFrames: TEXTURE_FRAMES })
+        .catch(() => undefined);
+      // Said, never silent: frames stepped before the state's own, or textures still owed when the wait gave up
+      if (textures?.owed.length > 0) console.warn(`moku-fidelity: ${textures.frames} frame(s) stepped before a "step" and still owed: ${textures.owed.join(", ")}`);
     }
     try {
       await page.evaluate(runDoorStep, step);
@@ -213,6 +217,9 @@ const IMAGES_MS = 5000;
 
 /** How long the measurement waits for a game scene's textures before it probes anyway. */
 const TEXTURES_MS = 5000;
+
+/** How many frames a paused game is stepped at most for its textures before a state's `step` (half a second). */
+const TEXTURE_FRAMES = 30;
 
 /** How long a step or the probe waits for the page's requests in flight before it goes on anyway. */
 const NETWORK_MS = 5000;

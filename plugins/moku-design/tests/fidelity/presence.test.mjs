@@ -343,6 +343,14 @@ describe("a game scene's textures before a step and before the probe (R3b)", () 
     assert.equal(s.steps, 0);
   });
 
+  it("steps no more than its frame bound when a warm never ends, so a paused state is not moved seconds on", async () => {
+    // Bug caught: a stuck upload or a preload of another scene stepped ~300 frames (5 s) before a `step {frames: 3}`
+    const { s, globals } = game({ forever: true });
+    const out = await withGlobals(globals, () => waitForTextures({ timeoutMs: 5000, step: true, maxFrames: 4 }));
+    assert.deepEqual(out, { owed: ["scene"], paused: true, frames: 4 });
+    assert.equal(s.steps, 4);
+  });
+
   it("never waits longer than its bound, and returns at once without a warming door", async () => {
     const stuck = game({ forever: true });
     const started = Date.now();

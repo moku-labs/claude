@@ -494,14 +494,16 @@ export async function waitForImages(timeoutMs = 5000) {
  * with `step` (before a state's `step` command) it is given one frame at a time, each followed by one browser
  * frame so the upload it started can finish, as the engine's own visual runner does (F248), and the state's own
  * frames then count from a scene that exists; without `step` (before the probe, where a frame more would move
- * the game past the state) it returns at once, the upload named. Never longer than `timeoutMs`. A page with no
- * warming door (an older engine, a release build that answers nothing waits) returns at once.
+ * the game past the state) it returns at once, the upload named. Never longer than `timeoutMs`, and never more
+ * than `maxFrames` stepped frames: a warm that never ends (a preload of another scene, a stuck upload) must not
+ * move a paused game seconds past the state it was paused for. A page with no warming door (an older engine, a
+ * release build that answers nothing waits) returns at once.
  *
- * @param {{ timeoutMs?: number, deltaMs?: number, step?: boolean }} [options]
+ * @param {{ timeoutMs?: number, deltaMs?: number, step?: boolean, maxFrames?: number }} [options]
  * @returns {Promise<{ owed: string[], paused: boolean, frames: number }>} what was still owed when it returned,
  *   whether the game was paused, and how many frames were stepped
  */
-export async function waitForTextures({ timeoutMs = 5000, deltaMs = 16, step = false } = {}) {
+export async function waitForTextures({ timeoutMs = 5000, deltaMs = 16, step = false, maxFrames = 30 } = {}) {
   const doors = globalThis.doors;
   const game = globalThis.game;
   if (!doors?.sources?.warming || !game) return { owed: [], paused: false, frames: 0 };
@@ -529,7 +531,7 @@ export async function waitForTextures({ timeoutMs = 5000, deltaMs = 16, step = f
     if (owed.length === 0 || Date.now() >= deadline) return { owed, paused: paused(), frames };
     if (loading) await sleep(50);
     else if (!paused()) await nextFrame();
-    else if (!canStep) return { owed, paused: true, frames };
+    else if (!canStep || frames >= maxFrames) return { owed, paused: true, frames };
     else {
       await doors.run(game, doors.commands.step, { frames: 1, deltaMs });
       frames += 1;
