@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { pageProbe } from "./probe.mjs";
+import { pageProbe, waitForImages } from "./probe.mjs";
 
 /** Exit code when no headless browser can run here. */
 export const NO_BROWSER = 3;
@@ -147,7 +147,8 @@ export async function measureAll(chromium, { url, spec, elements, shots, side, o
 }
 
 /**
- * Freeze motion, wait for fonts and a canvas page's ready flag, then run the state's door commands (a game).
+ * Freeze motion, wait for fonts and a canvas page's ready flag, then run the state's door commands (a game),
+ * and wait for the page's pictures (at most 5 s), so a picture a state has just set is not read absent.
  * A game page is measured only once its doors answer and its ui tree has stopped changing: a screen that
  * mounts late, or a command that reloads the page, is waited for instead of read empty.
  *
@@ -162,6 +163,7 @@ async function settle(page, run) {
   const isGame = await page.evaluate(() => Boolean(globalThis.doors && globalThis.game)).catch(() => false);
   if (!isGame && !run?.length) {
     await page.waitForTimeout(200);
+    await page.evaluate(waitForImages, IMAGES_MS).catch(() => {});
     return;
   }
 
@@ -180,7 +182,11 @@ async function settle(page, run) {
   }
   await freeze();
   await waitForStableUi(page);
+  await page.evaluate(waitForImages, IMAGES_MS).catch(() => {});
 }
+
+/** How long the measurement waits for a page's pictures before it probes anyway. */
+const IMAGES_MS = 5000;
 
 /**
  * One door command, run in the page. A game that is not resting at a node yet refuses commands, so a
