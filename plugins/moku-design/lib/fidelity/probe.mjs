@@ -107,7 +107,7 @@ export function pageProbe(input) {
     const box = canvas?.getBoundingClientRect();
     const toRef = box ? reference / box.width : 1;
     const ids = wanted ? Object.keys(wanted) : [...byKey.keys()];
-    const shownAt = new Map(); // id → the ui node and its rect (world views are never covered)
+    const shownAt = new Map(); // id → its rect, and its ui node or, for a world view, its `draw` (E22)
     for (const id of ids) {
       // A key may be a list: the first one on screen (one element shown under another key in another state).
       const given = wanted?.[id]?.game ?? { key: id };
@@ -115,6 +115,8 @@ export function pageProbe(input) {
       if (ref.projection) {
         const rect = doors.read(game, doors.sources.locate, { target: { projection: ref.projection, key: ref.key } });
         out[id] = rect && box ? { present: true, x: (rect.x - box.x) * toRef, y: (rect.y - box.y) * toRef, w: rect.w * toRef, h: rect.h * toRef, drawn: ref.drawn ?? [], source: "locate" } : { present: false };
+        // An engine with E22 says where the view draws among the roots: then a window over it can cover it
+        if (rect && box && typeof rect.draw === "number") shownAt.set(id, { rect: out[id], draw: rect.draw });
         continue;
       }
 
@@ -201,12 +203,15 @@ export function pageProbe(input) {
       shownAt.set(id, { rect: node.rect, node });
     }
 
-    // Under a solid rectangle drawn above it in the same root, a measured ui element is not on screen (a sheet
-    // over the hud of one screen). Inside one root, draw order is the tree's: children by zIndex, then child
-    // order. Never across roots: the tree lists popups first, then screens bottom-first, and does not say which
-    // root is which, so its root order is not the draw order. Never over a world view: a view may be hosted
-    // under a ui element and draw above its fill. Never a picture or a nine-slice: a full-screen one is
-    // usually a see-through overlay. Solid: a filled rectangle at full alpha, no blend, holding the whole box.
+    // Under a solid rectangle drawn above it, a measured element is not on screen (a sheet over the hud of one
+    // screen, a full-screen window over the room). Inside one root, draw order is the tree's: children by zIndex,
+    // then child order. Across roots only by the engine's `draw` number on every root node (E22, higher is on
+    // top): the tree lists popups first, then screens bottom-first, which is not the draw order. Two roots with
+    // the same number (a root laid out in another's slot) never cover each other. A world view is covered only by
+    // a root whose `draw` is greater than the view's own (`game.locate` answers it): inside its own root a view
+    // may be hosted under a ui element and draw above its fill. An engine without `draw` keeps the rule inside
+    // one root and never covers a view. Never a picture or a nine-slice: a full-screen one is usually a
+    // see-through overlay. Solid: a filled rectangle at full alpha, no blend, holding the whole box.
     const holds = (o, r) => o.x <= r.x + 0.5 && o.y <= r.y + 0.5 && o.x + o.w >= r.x + r.w - 0.5 && o.y + o.h >= r.y + r.h - 0.5;
     const solid = ({ node, alpha }) => {
       const s = node.style ?? {};
@@ -214,11 +219,16 @@ export function pageProbe(input) {
       return node.type === "box" && typeof s.fill === "number" && (s.shape ?? "rect") === "rect";
     };
     const entryOf = new Map();
-    for (const root of tree.type === "screen" ? (tree.children ?? []) : [tree]) {
+    const roots = tree.type === "screen" ? (tree.children ?? []) : [tree];
+    const ranked = roots.length > 0 && roots.every((root) => typeof root.draw === "number");
+    const everyEntry = [];
+    for (const root of roots) {
       const drawOrder = [];
+      const draw = ranked ? root.draw : undefined;
       const flatten = (node, alpha) => {
-        const entry = { node, alpha: alpha * (node.style?.alpha ?? 1), end: drawOrder.length, drawOrder };
+        const entry = { node, alpha: alpha * (node.style?.alpha ?? 1), end: drawOrder.length, drawOrder, draw };
         drawOrder.push(entry);
+        everyEntry.push(entry);
         entryOf.set(node, entry);
         const kids = (node.children ?? []).map((child, index) => [child, index]).sort((p, q) => (p[0].style?.zIndex ?? 0) - (q[0].style?.zIndex ?? 0) || p[1] - q[1]);
         for (const [child] of kids) flatten(child, entry.alpha);
@@ -226,15 +236,18 @@ export function pageProbe(input) {
       };
       flatten(root, 1);
     }
-    for (const [id, { rect, node }] of shownAt) {
-      const entry = entryOf.get(node);
-      if (!entry) continue;
-      const cover = entry.drawOrder.slice(entry.end + 1).find((other) => {
-        if (!solid(other)) return false;
-        const r = other.node.rect;
-        const inset = 0.3 * Math.min(Number(other.node.style?.radius ?? 0), r.w / 2, r.h / 2);
-        return holds({ x: r.x + inset, y: r.y + inset, w: r.w - 2 * inset, h: r.h - 2 * inset }, rect);
-      });
+    const covers = (other, rect) => {
+      if (!solid(other)) return false;
+      const r = other.node.rect;
+      const inset = 0.3 * Math.min(Number(other.node.style?.radius ?? 0), r.w / 2, r.h / 2);
+      return holds({ x: r.x + inset, y: r.y + inset, w: r.w - 2 * inset, h: r.h - 2 * inset }, rect);
+    };
+    const above = (draw) => (ranked ? everyEntry.filter((other) => other.draw > draw) : []);
+    for (const [id, { rect, node, draw }] of shownAt) {
+      const entry = node ? entryOf.get(node) : undefined;
+      if (node && !entry) continue;
+      const later = entry ? [...entry.drawOrder.slice(entry.end + 1), ...above(entry.draw)] : above(draw);
+      const cover = later.find((other) => covers(other, rect));
       if (cover) out[id] = { present: false, occludedBy: String(cover.node.key ?? cover.node.type) };
     }
 
@@ -470,6 +483,58 @@ export async function waitForImages(timeoutMs = 5000) {
     }
     if (++quiet >= 2 || left <= 0) return { pending: 0 };
     await sleep(Math.min(100, left));
+  }
+}
+
+/**
+ * Runs in a moku game page: waits until the scene's textures are on the GPU, so a view whose picture has not
+ * arrived yet is not read absent (R3b). The engine's `game.warming` door says what a warm still owes: bundles
+ * `loading` (fetch and decode, real time), bundles `uploading` and a `posting` wait (both done on drawn frames).
+ * A fetch is waited for. A running game draws its own frames, so they are waited for. A paused game draws none:
+ * with `step` (before a state's `step` command) it is given one frame at a time, each followed by one browser
+ * frame so the upload it started can finish, as the engine's own visual runner does (F248), and the state's own
+ * frames then count from a scene that exists; without `step` (before the probe, where a frame more would move
+ * the game past the state) it returns at once, the upload named. Never longer than `timeoutMs`. A page with no
+ * warming door (an older engine, a release build that answers nothing waits) returns at once.
+ *
+ * @param {{ timeoutMs?: number, deltaMs?: number, step?: boolean }} [options]
+ * @returns {Promise<{ owed: string[], paused: boolean, frames: number }>} what was still owed when it returned,
+ *   whether the game was paused, and how many frames were stepped
+ */
+export async function waitForTextures({ timeoutMs = 5000, deltaMs = 16, step = false } = {}) {
+  const doors = globalThis.doors;
+  const game = globalThis.game;
+  if (!doors?.sources?.warming || !game) return { owed: [], paused: false, frames: 0 };
+
+  const deadline = Date.now() + timeoutMs;
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const paused = () => Boolean(game.time?.isPaused?.());
+  const nextFrame = () => (typeof requestAnimationFrame === "function" ? new Promise((ok) => requestAnimationFrame(() => ok())) : sleep(16));
+  const canStep = step && Boolean(doors.commands?.step);
+  const owedNow = () => {
+    let warming;
+    try {
+      warming = doors.read(game, doors.sources.warming);
+    } catch {
+      return { owed: [], loading: false };
+    }
+    const loading = warming?.loading ?? [];
+    const owed = [...loading, ...(warming?.uploading ?? []), ...(warming?.posting ? ["the warm view"] : [])];
+    return { owed, loading: loading.length > 0 };
+  };
+
+  let frames = 0;
+  for (;;) {
+    const { owed, loading } = owedNow();
+    if (owed.length === 0 || Date.now() >= deadline) return { owed, paused: paused(), frames };
+    if (loading) await sleep(50);
+    else if (!paused()) await nextFrame();
+    else if (!canStep) return { owed, paused: true, frames };
+    else {
+      await doors.run(game, doors.commands.step, { frames: 1, deltaMs });
+      frames += 1;
+      await nextFrame();
+    }
   }
 }
 

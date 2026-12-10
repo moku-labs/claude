@@ -2,6 +2,29 @@
 
 Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/changelog/0.1-0.62.md).
 
+## 0.100.4 (2026-12-10)
+
+### Fixed
+- **moku-design fidelity check (R3, E22)**, from Behind the Pact and Memory Missing:
+  - *A window over the room is caught (E22).* In a game the cover rule now works across ui roots by the
+    engine's `draw` number on every root node of `game.ui` (higher draws on top), and a world view (`locate`)
+    is covered by a root drawn above it, by the `draw` the engine answers for the view. Two roots with the same
+    number never cover each other. Needs `@moku-labs/game` with E22 (0.15.260 or later); on an older engine,
+    with no `draw`, the rule stays inside one root and no view is covered, as before.
+  - *`compare` no longer runs for minutes after the measure (R3a).* No handle was left open: the pixel-diff
+    list decoded both shots of every size × state, also where the unit has no element to look at, and the
+    decoder made an array per pixel. Behind the Pact's stage-2 unit (20 675 rows, 110 states with shots):
+    about 3.5 min (229 s CPU, 183 s of it in `decodePng`) → 7.4 s, same result. Only a size × state with an
+    element to look at is decoded now, and the decoder writes in place. A test fails when `compare` on a unit
+    of 30 states with full-size shots is still running after 12 s.
+  - *A paused game's steps count from a scene that exists (R3b).* The door commands of a state run once the
+    game's graph stands at its first node (they ran during the boot). Before each `step` the page's requests
+    in flight are waited for, and on a paused game the frames its textures upload on (`game.warming`) are
+    given one at a time with a browser frame after each, as the engine's visual runner does; then the step's
+    own frames run back to back. Before the probe a running game is given the frames its upload takes. Each
+    wait at most 5 s. Behind the Pact's loading-logo unit with only `pause` and one 40-frame `step` per state
+    (no 2.5 s wait): 9 false fails before, PASS 125/125 now, and the process exits by itself.
+
 ## 0.100.3 (2026-12-10)
 
 ### Fixed

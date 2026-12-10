@@ -139,6 +139,17 @@ describe("the per-element pixel diff", () => {
     assert.equal(boxDiff(a, b, { x: 0, y: 0, w: 2, h: 2 }), 0);
     assert.equal(boxDiff(a, b, { x: 0, y: 0, w: 4, h: 2 }), 50);
   });
+
+  it("reads every 8-bit colour type a shot may be written in as the same RGBA pixels", () => {
+    // Bug it catches: the decoder written in place (R3a) mixing up channels of one colour type
+    const pixels = (bytes) => [...decodePng(bytes).data];
+    assert.deepEqual(pixels(png(2, 1, (x) => (x ? [1, 2, 3] : [4, 5, 6]))), [4, 5, 6, 255, 1, 2, 3, 255]);
+    assert.deepEqual(pixels(png(2, 1, (x) => (x ? [1, 2, 3, 4] : [5, 6, 7, 8]), 6)), [5, 6, 7, 8, 1, 2, 3, 4]);
+    assert.deepEqual(pixels(png(2, 1, (x) => (x ? [9] : [7]), 0)), [7, 7, 7, 255, 9, 9, 9, 255]);
+    assert.deepEqual(pixels(png(2, 1, (x) => (x ? [9, 100] : [7, 50]), 4)), [7, 7, 7, 50, 9, 9, 9, 100]);
+    const palette = [["PLTE", [10, 20, 30, 40, 50, 60]], ["tRNS", [128]]];
+    assert.deepEqual(pixels(png(2, 1, (x) => [x], 3, palette)), [10, 20, 30, 128, 40, 50, 60, 255]);
+  });
 });
 
 describe("moku-fidelity through the browser pane (probe → ingest → compare)", () => {
@@ -174,6 +185,40 @@ describe("moku-fidelity through the browser pane (probe → ingest → compare)"
     assert.equal(run("compare", dir).status, 0);
     assert.match(readFileSync(join(dir, "check", "design-check.md"), "utf8"), /^## Motion \(8\/8 rows pass\)/m);
     assert.match(readFileSync(join(dir, "check", "design-check.md"), "utf8"), /^Verdict: PASS/m);
+  });
+});
+
+describe("moku-fidelity compare on a unit with full-size shots (R3a)", () => {
+  it("exits by itself, in seconds, after writing its report", () => {
+    // Bug it catches: the pixel diff decoded both shots of every size × state, also where the unit has no element
+    // to look at, so a unit run over a screen of many states ran for minutes and looked hung (Behind the Pact
+    // killed it every time). Here the element shows in one state of 30.
+    const dir = join(mkdtempSync(join(tmpdir(), "moku-fid-")), "room");
+    const states = Array.from({ length: 30 }, (_, index) => `s${index}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "spec.json"), JSON.stringify({ sizes: [{ w: 1080, h: 2400 }], states: states.map((id) => ({ id })) }));
+    const run = (...args) => spawnSync("node", [BIN, ...args], { encoding: "utf8", timeout: 12_000 });
+    const page = { "@page": { scrollW: 1080, innerW: 1080, clipped: [] } };
+    const probeOf = (state) => {
+      const file = join(dir, `${state}.json`);
+      writeFileSync(file, JSON.stringify(JSON.stringify({ blank1: state === "s0" ? box() : { present: false }, ...page })));
+      return file;
+    };
+    const shot = pngOf(1080, 2400, Buffer.alloc(2400 * (1 + 1080 * 3), 90));
+    for (const side of ["expected", "actual"]) {
+      for (const state of states) {
+        const ingested = run("ingest", dir, "--side", side, "--size", "1080x2400", "--state", state, "--file", probeOf(state));
+        assert.equal(ingested.status, 0, ingested.stderr);
+        mkdirSync(join(dir, "check", side, "1080x2400"), { recursive: true });
+        writeFileSync(join(dir, "check", side, "1080x2400", `${state}.png`), shot);
+      }
+    }
+    const started = Date.now();
+    const compared = run("compare", dir);
+    assert.notEqual(compared.signal, "SIGTERM", `compare still ran after 12 s (${Date.now() - started} ms)`);
+    assert.ok(compared.status === 0 || compared.status === 1, `exit ${compared.status}: ${compared.stderr}`);
+    assert.match(compared.stdout, /^Verdict: /m);
+    assert.match(readFileSync(join(dir, "check", "design-check.md"), "utf8"), /^Verdict: /m);
   });
 });
 
@@ -216,24 +261,29 @@ describe("motion rows", () => {
  * @param {number} height
  * @param {(x: number, y: number) => number[]} colour
  */
-function png(width, height, colour) {
+function png(width, height, colour, type = 2, extra = []) {
   const raw = [];
   for (let y = 0; y < height; y++) {
     raw.push(0);
     for (let x = 0; x < width; x++) raw.push(...colour(x, y));
   }
-  const chunk = (type, body) => {
+  return pngOf(width, height, Buffer.from(raw), type, extra);
+}
+
+/** A PNG of raw scanlines (each led by its filter byte), of a colour type, with extra chunks before the pixels. */
+function pngOf(width, height, raw, type = 2, extra = []) {
+  const chunk = (name, body) => {
     const head = Buffer.alloc(8);
     head.writeUInt32BE(body.length, 0);
-    head.write(type, 4, "ascii");
+    head.write(name, 4, "ascii");
     return Buffer.concat([head, body, Buffer.alloc(4)]);
   };
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
-  ihdr[9] = 2;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.from(raw))), chunk("IEND", Buffer.alloc(0))]);
+  ihdr[9] = type;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), ...extra.map(([name, body]) => chunk(name, Buffer.from(body))), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
 describe("the game probe", () => {

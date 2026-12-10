@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { compareAll } from "../../lib/fidelity/compare.mjs";
 import { buildInventory, normalizeSpec } from "../../lib/fidelity/inventory.mjs";
-import { pageProbe, waitForImages } from "../../lib/fidelity/probe.mjs";
+import { pageProbe, waitForImages, waitForTextures } from "../../lib/fidelity/probe.mjs";
 
 const PAGE = { "@page": { scrollW: 390, innerW: 390, clipped: [] } };
 const box = (extra = {}) => ({ present: true, x: 14, y: 350, w: 362, h: 72, drawn: ["fill"], fill: "rgb(10, 20, 30)", gradient: null, stroke: null, radius: 0, shadow: "none", opacity: 1, ...extra });
@@ -160,6 +160,50 @@ describe("a node under a full-screen sheet (N3c)", () => {
       assert.equal(probe(frame)["board.cell"].present, true);
     });
 
+    describe("across roots, by the engine's draw number (E22)", () => {
+      // Memory Missing D63/D64: the full-screen settings window over the room. The tree lists the popup first.
+      const roomHud = fill("room", FULL, { fill: undefined }, [fill("room.coins", { x: 10, y: 10, w: 60, h: 40 })]);
+      const settings = fill("settings", FULL, { fill: 0xffffff }, [fill("settings.title", { x: 40, y: 100, w: 300, h: 40 })]);
+      const screen = (...children) => ({ key: undefined, type: "screen", rect: FULL, children });
+      const probeKeys = (shown, located) => withGlobals({
+        innerWidth: 390,
+        doors: { sources: { ui: "ui", locate: "locate" }, read: (_game, source) => (source === "ui" ? shown : located) },
+        game: {},
+        document: { querySelector: (selector) => (selector === "canvas" ? { getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 844 }) } : null), scrollingElement: null },
+      }, () => pageProbe({ elements: { "room.coins": { game: { key: "room.coins" } }, "settings.title": { game: { key: "settings.title" } }, "board.cell": { game: { projection: "board", key: "cell" } } }, reference: 390 }));
+
+      it("reads an element of a lower root under a solid window of a higher root absent, naming the window", () => {
+        const out = probeKeys(screen({ ...settings, draw: 2 }, { ...roomHud, draw: 1 }), { x: 100, y: 400, w: 50, h: 50, draw: 0.5 });
+        assert.equal(out["room.coins"].present, false);
+        assert.equal(out["room.coins"].occludedBy, "settings");
+        assert.equal(out["settings.title"].present, true, "the window's own content draws over its fill");
+      });
+
+      it("follows the number, not the tree's order: a window drawn under the room covers nothing of it", () => {
+        const out = probeKeys(screen({ ...settings, draw: 1 }, { ...roomHud, draw: 2 }), undefined);
+        assert.equal(out["room.coins"].present, true);
+      });
+
+      it("covers a world view only by a root drawn above it", () => {
+        assert.equal(probeKeys(screen({ ...settings, draw: 2 }, { ...roomHud, draw: 1 }), { x: 100, y: 400, w: 50, h: 50, draw: 1.5 })["board.cell"].occludedBy, "settings");
+        assert.equal(probeKeys(screen({ ...settings, draw: 2 }, { ...roomHud, draw: 1 }), { x: 100, y: 400, w: 50, h: 50, draw: 2.5 })["board.cell"].present, true);
+        // Hosted in the window's own root (the same number): its fill is under the view
+        assert.equal(probeKeys(screen({ ...settings, draw: 2 }, { ...roomHud, draw: 1 }), { x: 100, y: 400, w: 50, h: 50, draw: 2 })["board.cell"].present, true);
+      });
+
+      it("never covers between two roots with the same number (a root laid out in another's slot)", () => {
+        assert.equal(probeKeys(screen({ ...settings, draw: 1 }, { ...roomHud, draw: 1 }), undefined)["room.coins"].present, true);
+      });
+
+      it("keeps the old rule on an engine without draw: nothing across roots, no view covered", () => {
+        const out = probeKeys(screen(settings, roomHud), { x: 100, y: 400, w: 50, h: 50 });
+        assert.equal(out["room.coins"].present, true);
+        assert.equal(out["board.cell"].present, true);
+        // One root without the number among numbered ones: the tree is not ranked, nothing across
+        assert.equal(probeKeys(screen({ ...settings, draw: 2 }, roomHud), undefined)["room.coins"].present, true);
+      });
+    });
+
     it("never takes a picture or a nine-slice as a cover, even one that fills the screen", () => {
       const rays = { ...board, children: [board.children[0], { key: "rays", type: "image", rect: FULL, style: {}, local: { texture: "rays" }, children: [] }] };
       assert.equal(probe(rays)["hud.coins"].present, true, "a full-screen picture is usually a see-through overlay");
@@ -244,6 +288,68 @@ describe("a node under a full-screen sheet (N3c)", () => {
         point.style.pointerEvents = "auto";
       }
     });
+  });
+});
+
+describe("a game scene's textures before a step and before the probe (R3b)", () => {
+  // A game whose warm owes an upload for `owed` drawn frames; `paused` and whether frames are drawn by themselves
+  const game = ({ owed = 2, paused = true, loadingMs = 0, forever = false } = {}) => {
+    const s = { owed, steps: 0, loadingUntil: Date.now() + loadingMs };
+    const draw = () => {
+      if (!forever && s.owed > 0) s.owed -= 1;
+    };
+    const globals = {
+      game: { time: { isPaused: () => paused } },
+      doors: {
+        sources: { warming: "warming" },
+        commands: { step: "step" },
+        read: () => ({ loading: Date.now() < s.loadingUntil ? ["scene"] : [], uploading: s.owed > 0 ? ["scene"] : [], posting: false }),
+        run: async (_game, command) => {
+          if (command === "step") {
+            s.steps += 1;
+            draw();
+          }
+        },
+      },
+      // A running game draws a frame each browser frame
+      requestAnimationFrame: (ok) => setTimeout(() => {
+        if (!paused) draw();
+        ok();
+      }, 5),
+    };
+    return { s, globals };
+  };
+
+  it("before a step, gives a paused game one frame at a time until its upload is done", async () => {
+    const { s, globals } = game({ owed: 3 });
+    const out = await withGlobals(globals, () => waitForTextures({ timeoutMs: 2000, step: true }));
+    assert.deepEqual(out, { owed: [], paused: true, frames: 3 });
+    assert.equal(s.steps, 3);
+  });
+
+  it("before the probe, never steps a paused game: a frame more would move it past its state", async () => {
+    const { s, globals } = game({ owed: 3 });
+    const out = await withGlobals(globals, () => waitForTextures({ timeoutMs: 2000 }));
+    assert.deepEqual(out, { owed: ["scene"], paused: true, frames: 0 });
+    assert.equal(s.steps, 0);
+  });
+
+  it("waits out a fetch in real time before any frame, and lets a running game draw its own", async () => {
+    const { s, globals } = game({ owed: 2, paused: false, loadingMs: 150 });
+    const started = Date.now();
+    const out = await withGlobals(globals, () => waitForTextures({ timeoutMs: 2000, step: true }));
+    assert.ok(Date.now() - started >= 140, `${Date.now() - started} ms`);
+    assert.deepEqual(out, { owed: [], paused: false, frames: 0 });
+    assert.equal(s.steps, 0);
+  });
+
+  it("never waits longer than its bound, and returns at once without a warming door", async () => {
+    const stuck = game({ forever: true });
+    const started = Date.now();
+    const out = await withGlobals(stuck.globals, () => waitForTextures({ timeoutMs: 200, step: true }));
+    assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+    assert.deepEqual(out.owed, ["scene"]);
+    assert.deepEqual(await withGlobals({ doors: { sources: { ui: "ui" } }, game: {} }, () => waitForTextures({ step: true })), { owed: [], paused: false, frames: 0 });
   });
 });
 
