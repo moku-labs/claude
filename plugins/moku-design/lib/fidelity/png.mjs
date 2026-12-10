@@ -63,16 +63,28 @@ export function decodePng(bytes) {
     unfilter(filter, line, pixels, y, stride, channels);
   }
 
-  const data = new Uint8Array(width * height * 4);
-  for (let i = 0; i < width * height; i++) {
-    const p = pixels.subarray(i * channels, (i + 1) * channels);
-    const [r, g, b, a] =
-      header.colour === 6 ? p
-      : header.colour === 2 ? [p[0], p[1], p[2], 255]
-      : header.colour === 0 ? [p[0], p[0], p[0], 255]
-      : header.colour === 4 ? [p[0], p[0], p[0], p[1]]
-      : [palette?.[p[0] * 3] ?? 0, palette?.[p[0] * 3 + 1] ?? 0, palette?.[p[0] * 3 + 2] ?? 0, transparency?.[p[0]] ?? 255];
-    data.set([r, g, b, a], i * 4);
+  // RGBA as it is; every other colour type written channel by channel, with nothing made per pixel (R3a: a
+  // subarray and an array per pixel made a unit's compare take minutes on its screenshots)
+  if (header.colour === 6) return { width, height, data: pixels };
+  const count = width * height;
+  const data = new Uint8Array(count * 4);
+  for (let i = 0, o = 0; i < count; i++, o += 4) {
+    const at = i * channels;
+    if (header.colour === 2) {
+      data[o] = pixels[at];
+      data[o + 1] = pixels[at + 1];
+      data[o + 2] = pixels[at + 2];
+      data[o + 3] = 255;
+    } else if (header.colour === 0 || header.colour === 4) {
+      data[o] = data[o + 1] = data[o + 2] = pixels[at];
+      data[o + 3] = header.colour === 4 ? pixels[at + 1] : 255;
+    } else {
+      const index = pixels[at];
+      data[o] = palette?.[index * 3] ?? 0;
+      data[o + 1] = palette?.[index * 3 + 1] ?? 0;
+      data[o + 2] = palette?.[index * 3 + 2] ?? 0;
+      data[o + 3] = transparency?.[index] ?? 255;
+    }
   }
 
   return { width, height, data };

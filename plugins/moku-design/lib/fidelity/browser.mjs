@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { pageProbe, waitForImages } from "./probe.mjs";
+import { pageProbe, waitForImages, waitForTextures } from "./probe.mjs";
 
 /** Exit code when no headless browser can run here. */
 export const NO_BROWSER = 3;
@@ -125,11 +125,12 @@ export async function measureAll(chromium, { url, spec, elements, shots, side, o
   try {
     for (const size of spec.sizes) {
       const page = await browser.newPage({ viewport: { width: size.w, height: size.h }, deviceScaleFactor: 1 });
+      const network = trackRequests(page);
       values[size.id] = {};
       for (const state of spec.states) {
         const query = side === "actual" ? (state.build?.query ?? state.query ?? "") : (state.query ?? "");
         await page.goto(joinQuery(url, query), { waitUntil: "load" });
-        await settle(page, side === "actual" ? state.build?.run : undefined);
+        await settle(page, side === "actual" ? state.build?.run : undefined, network);
         const frame = side === "expected" ? (state.origin ?? origin) : state.build?.origin;
         values[size.id][state.id] = await page.evaluate(pageProbe, { elements, reference: spec.conversion.reference ?? 1080, origin: frame, fonts: side === "actual" ? spec.build?.fonts : undefined });
         mkdirSync(join(shots, size.id), { recursive: true });
@@ -148,14 +149,23 @@ export async function measureAll(chromium, { url, spec, elements, shots, side, o
 
 /**
  * Freeze motion, wait for fonts and a canvas page's ready flag, then run the state's door commands (a game),
- * and wait for the page's pictures (at most 5 s), so a picture a state has just set is not read absent.
+ * and wait for the page's pictures (at most 5 s), so a picture a state has just set is not read absent. A game
+ * waits for its boot before the state's door commands run; before each `step` its scene's fetch is waited for and
+ * a paused game is given the frames its textures upload on, so the step's own frames count from a scene that
+ * exists; before the probe a running game is given the frames its textures upload on (at most 5 s each,
+ * `waitForTextures`).
  * A game page is measured only once its doors answer and its ui tree has stopped changing: a screen that
  * mounts late, or a command that reloads the page, is waited for instead of read empty.
  *
+ * Before each `step` command and before the probe, the page's requests in flight are waited for (at most 5 s):
+ * a paused game fetches its scene's bundle in real time, and the frames a `step` runs before it arrived upload
+ * nothing, so the scene is read empty (R3b, Behind the Pact's loading screen).
+ *
  * @param {any} page
  * @param {{ command: string, input?: any, wait?: number }[] | undefined} run  `wait`: ms to let pass before the command
+ * @param {{ quiet: (timeoutMs: number) => Promise<number> }} [network] the page's requests in flight (`trackRequests`)
  */
-async function settle(page, run) {
+async function settle(page, run, network) {
   const freeze = () => page.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}" }).catch(() => {});
   await freeze();
   await page.evaluate(() => document.fonts.ready).catch(() => {});
@@ -168,8 +178,20 @@ async function settle(page, run) {
   }
 
   await waitForDoors(page);
+  // The door commands of a state are written for a game that stands at its first node: run during the boot,
+  // a `pause` and a `step` spend their frames before the scene exists (R3b, Behind the Pact's loading screen)
+  await waitForGraph(page);
   for (const step of run ?? []) {
     if (Number(step.wait) > 0) await page.waitForTimeout(Number(step.wait));
+    if (step.command === "step") {
+      // The frames of a step count from a scene whose textures are on the GPU (R3b): see `waitForTextures`
+      await network?.quiet(NETWORK_MS);
+      const textures = await page
+        .evaluate(waitForTextures, { timeoutMs: TEXTURES_MS, deltaMs: Number(step.input?.deltaMs ?? 16), step: true, maxFrames: TEXTURE_FRAMES })
+        .catch(() => undefined);
+      // Said, never silent: frames stepped before the state's own, or textures still owed when the wait gave up
+      if (textures?.owed.length > 0) console.warn(`moku-fidelity: ${textures.frames} frame(s) stepped before a "step" and still owed: ${textures.owed.join(", ")}`);
+    }
     try {
       await page.evaluate(runDoorStep, step);
     } catch (error) {
@@ -181,12 +203,59 @@ async function settle(page, run) {
     await waitForStableUi(page);
   }
   await freeze();
+  await network?.quiet(NETWORK_MS);
   await waitForStableUi(page);
+  // A running game's scene textures upload on the frames it draws: give it them before the probe (R3b). A paused
+  // game is not stepped here: a frame more would move it past the state its steps reached.
+  const textures = await page.evaluate(waitForTextures, { timeoutMs: TEXTURES_MS }).catch(() => ({ owed: [], frames: 0 }));
+  if (textures.owed.length === 0) await waitForStableUi(page);
   await page.evaluate(waitForImages, IMAGES_MS).catch(() => {});
 }
 
 /** How long the measurement waits for a page's pictures before it probes anyway. */
 const IMAGES_MS = 5000;
+
+/** How long the measurement waits for a game scene's textures before it probes anyway. */
+const TEXTURES_MS = 5000;
+
+/** How many frames a paused game is stepped at most for its textures before a state's `step` (half a second). */
+const TEXTURE_FRAMES = 30;
+
+/** How long a step or the probe waits for the page's requests in flight before it goes on anyway. */
+const NETWORK_MS = 5000;
+
+/**
+ * Counts a page's HTTP requests in flight (a WebSocket, such as the dev server's hot reload, is not one).
+ * `quiet` resolves once none has been in flight for 150 ms, or after `timeoutMs`, with how many still were.
+ *
+ * @param {{ on: (event: string, listener: (request: any) => void) => void }} page
+ * @returns {{ quiet: (timeoutMs: number) => Promise<number>, inFlight: () => number }}
+ */
+export function trackRequests(page) {
+  const open = new Set();
+  let changed = Date.now();
+  page.on("request", (request) => {
+    open.add(request);
+    changed = Date.now();
+  });
+  for (const event of ["requestfinished", "requestfailed"]) {
+    page.on(event, (request) => {
+      open.delete(request);
+      changed = Date.now();
+    });
+  }
+
+  const quiet = async (timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (open.size === 0 && Date.now() - changed >= 150) return 0;
+      await new Promise((ok) => setTimeout(ok, 25));
+    }
+    return open.size;
+  };
+
+  return { quiet, inFlight: () => open.size };
+}
 
 /**
  * One door command, run in the page. A game that is not resting at a node yet refuses commands, so a
@@ -232,6 +301,26 @@ async function runDoorStep({ command, input }) {
 async function waitForDoors(page) {
   await page.waitForFunction(() => Boolean(globalThis.doors?.sources?.ui && globalThis.game), null, { timeout: 15_000 }).catch(() => {});
 }
+
+/**
+ * Until the game's graph stands at a node: its boot (the first bundles, the restore of the save) takes real time,
+ * and a door command run before it acts on a game with no scene yet (at most 15 s). A page whose game has no
+ * readable flow state is not waited for.
+ *
+ * @param {any} page
+ */
+async function waitForGraph(page) {
+  await page.waitForFunction(() => {
+    try {
+      return globalThis.game.flow.state().path !== "";
+    } catch {
+      return true;
+    }
+  }, null, { timeout: GRAPH_MS }).catch(() => {});
+}
+
+/** How long a state waits for the game's boot before its door commands run anyway. */
+const GRAPH_MS = 15_000;
 
 /**
  * Until two reads of the ui tree 300 ms apart are the same (at most 8 s).
