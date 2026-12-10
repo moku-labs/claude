@@ -2,8 +2,9 @@
  * The scoped close: `closeTests: related` in `.claude/moku.local.md`.
  *
  * One concern: confirm `tests` for a change by typecheck, lint and the tests Vitest relates to the change's
- * diff (`vitest run --changed <startCommit>`), and say when that cannot be done, so the caller runs the
- * whole script instead. The whole script then runs once before push, not at every close; under
+ * diff (`vitest run --changed <base>`), and say when that cannot be done, so the caller runs the
+ * whole script instead. The base is the change's start commit, or, once the branch has merged a newer main,
+ * the merge-base with main: the diff from the start commit would then hold all main gained since the open. The whole script then runs once before push, not at every close; under
  * `fullTests: ci` it runs in the project's CI, and a change no test relates to rests on typecheck and lint.
  */
 
@@ -11,6 +12,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { defaultBranch } from "./ci-main.mjs";
 import { parseTestOutput, readings, withoutColour } from "./test-output.mjs";
 import { appendRun, fullKey, saveOutput, treeKey } from "./test-runs.mjs";
 
@@ -43,6 +45,12 @@ const NO_TESTS = /No test files found/;
  */
 
 /**
+ * @typedef {object} RelatedBase
+ * @property {string} commit the full commit id `--changed` gets
+ * @property {string} since what the verdict line says: the short id, and the main ref when it is a merge-base
+ */
+
+/**
  * @typedef {object} RelatedOptions
  * @property {boolean} [ci] `fullTests: ci`: the project's CI runs the whole script, so no related test is
  *   not a reason to run it here
@@ -67,7 +75,7 @@ export function runScript(root, name, args = []) {
 
 /**
  * Check a change the scoped way: typecheck, lint, then the tests related to everything that changed since
- * the change was opened, committed or not. Anything the scoped way cannot answer is a fallback, never a pass:
+ * the change was opened, committed or not, leaving out what a merge of main brought in (see `relatedBase`). Anything the scoped way cannot answer is a fallback, never a pass:
  * no start commit, a test script that is not one `vitest run`, no related test, or output with no totals.
  *
  * One exception, under `fullTests: ci`: Vitest itself answering that no test relates to the change, with
@@ -79,15 +87,15 @@ export function runScript(root, name, args = []) {
  * @param {RelatedOptions} [options]
  * @returns {RelatedVerdict}
  * @example
- * relatedCheck(root, change); // { confirmed: "closeTests: related: typecheck, lint and 42 related tests since abc1234 green; …" }
+ * relatedCheck(root, change); // { confirmed: " (closeTests: related: typecheck, lint, 42 related tests since abc1234 green, not the whole script; it runs once before push)" }
  */
 export function relatedCheck(root, change, options = {}) {
   const key = fullKey(root);
   if (!key || !ONE_VITEST_RUN.test(key) || key.includes(" && ")) return { fallback: `closeTests: related needs a test script that is one \`vitest run\`; this one starts \`${key ?? "nothing"}\`` };
 
-  const base = commitOf(root, change.startCommit);
-  if (!base) return { fallback: "closeTests: related needs the commit the change was opened on, and this change has none" };
-  const since = base.slice(0, 7);
+  const found = relatedBase(root, change.startCommit);
+  if (!found) return { fallback: "closeTests: related needs the commit the change was opened on, and this change has none" };
+  const { commit: base, since } = found;
 
   const scripts = readScripts(root);
   const checks = STATIC_CHECKS.filter((name) => typeof scripts[name] === "string");
@@ -99,7 +107,7 @@ export function relatedCheck(root, change, options = {}) {
   const tree = treeKey(root);
   const run = runScript(root, "test", ["--changed", base]);
   const parsed = parseTestOutput(run.output);
-  appendRun(root, { at: new Date(run.started).toISOString(), command: `node --run test -- --changed ${since}`, key: `${key} --changed ${base}`, scope: "subset", ...(tree && treeKey(root) === tree ? { tree } : {}), ms: Date.now() - run.started, outcome: outcomeOf(run, parsed), by: "rails", ...readings(parsed) });
+  appendRun(root, { at: new Date(run.started).toISOString(), command: `node --run test -- --changed ${base.slice(0, 7)}`, key: `${key} --changed ${base}`, scope: "subset", ...(tree && treeKey(root) === tree ? { tree } : {}), ms: Date.now() - run.started, outcome: outcomeOf(run, parsed), by: "rails", ...readings(parsed) });
 
   const noneRelated = !parsed && NO_TESTS.test(withoutColour(run.output));
   if (noneRelated && options.ci && run.status === 0 && checks.length > 0) return { confirmed: ` (closeTests: related: no test is related to the change since ${since}, so no test ran here; ${checks.join(" and ")} green; the whole script runs in CI, fullTests: ci)` };
@@ -110,6 +118,91 @@ export function relatedCheck(root, change, options = {}) {
   const ran = [...checks, `${parsed.passed} related test${parsed.passed === 1 ? "" : "s"}`];
   const whole = options.ci ? "it runs in CI, fullTests: ci" : "it runs once before push";
   return { confirmed: ` (closeTests: related: ${ran.join(", ")} since ${since} green, not the whole script; ${whole})` };
+}
+
+/**
+ * The commit the related tests are counted from. Before closing, a lane merges the current main into its
+ * branch; the diff from the start commit then holds everything main gained since the change was opened, and
+ * Vitest relates nearly the whole suite to it. So when HEAD contains a main ref whose merge-base with HEAD is
+ * newer than the start commit (the start commit is its ancestor and not itself), the base is that merge-base.
+ * Otherwise it stays the start commit: with no main ref here, with main not merged since the open, when main
+ * already holds one of the lane's own commits, or when git cannot list the commits to check that (fail closed).
+ *
+ * The lane's own commits are its first-parent line from the start commit to HEAD. A merge-base that reaches
+ * any of them (the lane is main itself, a commit pushed to main from a detached HEAD, a mid-change PR merged
+ * into main and merged back, a branch main fully contains) would drop that commit's files from `--changed`,
+ * so it is refused. A rebase onto main, or a fast-forward merge of main, puts main's commits on that line, so
+ * it is refused there too and the start commit stays: only a real merge (`git merge --no-ff origin/main`)
+ * gets the narrower base.
+ *
+ * The main ref is the default branch `moku-rails status` reads CI on, as `origin/<branch>` and `<branch>`;
+ * of two usable ones the newer counts.
+ *
+ * @param {string} root project root
+ * @param {string | undefined} startCommit the commit the change was opened on
+ * @returns {RelatedBase | undefined} undefined when the start commit names no commit here
+ * @example
+ * relatedBase(root, "abc1234"); // { commit: "abc1234…", since: "abc1234" } — main not merged since the open
+ * relatedBase(root, "abc1234"); // { commit: "def5678…", since: "def5678 (merge-base with origin/main)" } — after a merge of main
+ */
+export function relatedBase(root, startCommit) {
+  const start = commitOf(root, startCommit);
+  if (!start) return undefined;
+  const fromStart = { commit: start, since: start.slice(0, 7) };
+
+  const branch = defaultBranch(root);
+  const own = gitList(root, "rev-list", "--first-parent", `${start}..HEAD`);
+  if (!own) return fromStart;
+
+  /** @type {{ ref: string, base: string } | undefined} */
+  let best;
+  for (const ref of [`origin/${branch}`, branch]) {
+    if (!commitOf(root, ref)) continue;
+    const base = gitList(root, "merge-base", "HEAD", ref)?.[0];
+    if (!base || base === start || !isAncestor(root, start, base) || reachesAny(root, start, base, own)) continue;
+    if (!best || isAncestor(root, best.base, base)) best = { ref, base };
+  }
+
+  return best ? { commit: best.base, since: `${best.base.slice(0, 7)} (merge-base with ${best.ref})` } : fromStart;
+}
+
+/**
+ * @param {string} root
+ * @param {string} start
+ * @param {string} base
+ * @param {string[]} commits
+ * @returns {boolean} whether `base` reaches one of `commits` (counting `base` itself); true when git cannot say
+ */
+function reachesAny(root, start, base, commits) {
+  if (commits.length === 0) return false;
+  const reached = gitList(root, "rev-list", `${start}..${base}`);
+  if (!reached) return true;
+
+  const set = new Set(reached);
+  return commits.some((commit) => set.has(commit));
+}
+
+/**
+ * @param {string} root
+ * @param {string} older
+ * @param {string} newer
+ * @returns {boolean} whether `older` is an ancestor of `newer` (or the same commit)
+ */
+function isAncestor(root, older, newer) {
+  return spawnSync("git", ["merge-base", "--is-ancestor", older, newer], { cwd: root, stdio: "ignore" }).status === 0;
+}
+
+/**
+ * @param {string} root
+ * @param {...string} args
+ * @returns {string[] | undefined} the non-empty output lines of one git command, or undefined when it fails
+ */
+function gitList(root, ...args) {
+  try {
+    return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: SCRIPT_MAX_BUFFER }).split("\n").map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

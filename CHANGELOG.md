@@ -37,6 +37,25 @@ Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К
 - Art in LFS needs an LFS-fetch option in `@moku-labs/ci` `app-deploy.yml` (v1.5.12 checks out without LFS
   objects, and `build` packs the art), so it is a later step. CI reads no baseline picture, so it builds.
 
+## 0.100.3 (2026-12-10)
+
+### Fixed
+- **`closeTests: related` no longer runs nearly the whole suite after a merge of main.** Before closing, a lane
+  merges the current main into its branch; `vitest run --changed <startCommit>` then also counted everything
+  main gained since the change was opened, and `close` / `check tests` ran out of time with no failing test
+  (seen twice in a game repo, 15–30 min per close). Now, when HEAD contains a main ref whose merge-base with
+  HEAD is newer than the start commit, the related tests count from that merge-base; otherwise from the start
+  commit as before: no main ref, main not merged, a rebased branch, or a merge-base that reaches one of the
+  lane's own commits (its first-parent line since the start: on main itself, a commit pushed to main from a
+  detached HEAD, a mid-change PR merged into main and merged back). The main ref is the default branch
+  `moku-rails status` already reads (where `origin/HEAD` points; without it `main`, or `master` only when
+  origin has `master` and no `main`), tried as `origin/<branch>` and `<branch>`, the newer winning. The line
+  names the base: `since abc1234 (merge-base with origin/main)`. If git cannot list the commits to check,
+  the start commit stays.
+  - *Limit:* a rebase onto main, or a fast-forward merge of main at any point (even before the lane's first
+    commit), puts main's commits on the lane's own line, so the start commit stays and the long run can come
+    back. Bring main in with `git merge --no-ff origin/main`.
+
 ## 0.100.2 (2026-12-08)
 
 ### Fixed
