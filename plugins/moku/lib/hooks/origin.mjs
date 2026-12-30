@@ -24,6 +24,53 @@ export function promptText(payload) {
 }
 
 /**
+ * A tag a machine writes: its name has a hyphen or an underscore (system-reminder, task-notification, pasted_content,
+ * cross-session-message). The app shows a quoted one as `<\~name>`, so that spelling counts too.
+ */
+const MACHINE_TAG = /<[\\~]*(\/)?[\\~]*([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)\b[^<>]*>/gi;
+
+/**
+ * The words the person typed: the prompt without the blocks a machine put into it, wherever they stand. The desktop
+ * app sends its long `<system-reminder>` and the typed message as one prompt, and pasted text comes in a tag as well.
+ *
+ * A doubt counts as the machine's: a block that is never closed runs to the end of the prompt, and a closing tag
+ * with no opening one ends a block that began at the start. A closing tag closes the outermost block of its name, so
+ * tag names a block only mentions do not keep it open.
+ *
+ * @param {Record<string, any>} payload UserPromptSubmit payload
+ * @returns {string}
+ * @example
+ * typedText({ prompt: "<system-reminder>restore the sessions</system-reminder>\n1 да" }); // "1 да"
+ */
+export function typedText(payload) {
+  const text = promptText(payload);
+  /** @type {string[]} */
+  const open = [];
+  let typed = "";
+  let from = 0;
+
+  for (const tag of text.matchAll(MACHINE_TAG)) {
+    const name = tag[2].toLowerCase();
+    const end = tag.index + tag[0].length;
+
+    if (!tag[1]) {
+      if (tag[0].endsWith("/>")) continue;
+      if (open.length === 0) typed += `${text.slice(from, tag.index)}\n`;
+      open.push(name);
+      continue;
+    }
+
+    const opened = open.indexOf(name);
+    if (opened < 0 && open.length > 0) continue;
+    if (opened < 0) typed = "";
+    open.length = Math.max(0, opened);
+    if (open.length === 0) from = end;
+  }
+
+  return (open.length === 0 ? typed + text.slice(from) : typed).trim();
+}
+
+/**
  * True when the prompt did not come from the person: a subagent context, a flag the harness sets, or a
  * system marker in the text. A doubt counts as system: the cost of a missed typed message is one skipped
  * routing check, the cost of a mistaken one is a builder refused mid-batch.

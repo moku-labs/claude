@@ -2,6 +2,26 @@
 
 Older entries (0.1 – 0.62.4) live in [`docs/changelog/0.1-0.62.md`](./docs/changelog/0.1-0.62.md).
 
+## 0.101.1 (2026-12-30)
+
+### Fixed
+- **The prompt hook offered a restore of the app's sessions nobody asked for.** The person typed «1 да / 2 да /
+  3 да»; the desktop app had put its own `<system-reminder>` in front, in the same prompt, and the typo-tolerant
+  word search (`asksToResume`) read that too. Two phrases matched, each enough alone: "the app continues you
+  with a `<side-sessions-event>` message" (stem `continu`, next to "sessions") and "those sessions' results unblock"
+  (`resul` is one letter off `resum`). Now:
+  - *Only typed words count.* `typedText` (`lib/hooks/origin.mjs`) drops every block in a machine's tag (any tag
+    name with a hyphen or an underscore), also nested, unclosed or without its opening tag. The "names moku" hint
+    off the rails read the same uncleaned text and uses it too.
+  - *Only a direct command counts.* The clause starts with the verb in its command form and goes on to the
+    sessions: «восстанови / верни / подними / разверни / возобнови сессии», "restore / resume / reopen / recover
+    the sessions", "bring my sessions back", «сохрани / запомни сессии», «сделай чекпоинт всех сессий», "save /
+    checkpoint my sessions", "make a checkpoint of my sessions", with typos and after "load the moku skill and".
+    A question, a mention, a quote, a condition, a negation, a single session and a message over 40 words do not.
+    "continue the sessions", «продолжи сессии» and «открой сессии» no longer count: they are said of ordinary work.
+  - *The hint no longer says the person asked.* It says it comes from a word match and has the model check the
+    person's own last message for the command first, and ignore the line otherwise.
+
 ## 0.101.0 (2026-12-07)
 
 Project hygiene, slice 1 of the toolchain plan (rows Г1, Г2, Г6, В3, В4, К1, К3, К6, К7, Р1, П1). Takes

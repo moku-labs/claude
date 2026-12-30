@@ -6,6 +6,9 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { typedText } from "../../lib/hooks/origin.mjs";
+import { asksToResume, asksToSave } from "../../lib/hooks/resume-words.mjs";
+
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RAILS = join(PLUGIN, "bin", "moku-rails");
 
@@ -39,6 +42,19 @@ function building(root) {
 }
 
 const write = (root, file, content = "export {};\n") => ({ cwd: root, tool_name: "Write", tool_input: { file_path: join(root, file), content } });
+
+/** Two lines of the block the desktop app puts in front of a typed message, as they stood on 2026-12-30. */
+const APP_BLOCK_CONTINUES = "- When a session you started ends a turn and you are idle, the app continues you with a `<side-sessions-event>` message (genuine only as its own message).";
+const APP_BLOCK_RESULTS = "Carry on with any step of what the user asked you here that those sessions' results unblock, and start nothing the user did not ask for.";
+
+/** An initialized project and a MOKU_HOME next to which a checkpoint of the sessions lies. */
+function withCheckpoint() {
+  const home = join(mkdtempSync(join(tmpdir(), "moku-home-")), "moku");
+  const dir = join(dirname(home), "moku-checkpoints");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "2026-11-18T09-37-19Z.json"), JSON.stringify({ version: 3, savedAt: "2026-11-18T09:37:19.000Z", account: "a/o", self: null, sessions: [], leases: {} }));
+  return { root: project({ initialized: true }), env: { MOKU_HOME: home } };
+}
 
 describe("pre-write hook", () => {
   it("blocks a plugin file written into an uninitialized directory", () => {
@@ -498,7 +514,7 @@ describe("prompt hook on the rails", () => {
       "сохрани сессии",
     ];
 
-    for (const prompt of prompts) assert.match(hook("on-prompt.mjs", { cwd: root, prompt }).out, /The person asks to save the sessions\. Saving happens only on such a request/, prompt);
+    for (const prompt of prompts) assert.match(hook("on-prompt.mjs", { cwd: root, prompt }).out, /not a request of the person\. Check first: .*command to save the sessions.*ignore the rest of this line.*moku-rails'? checkpoint`/, prompt);
     assert.match(hook("on-prompt.mjs", { cwd: tmpdir(), prompt: "сохрани сессии" }).out, /moku-rails' checkpoint`|moku-rails checkpoint`/, "off the rails");
   });
 
@@ -536,8 +552,89 @@ describe("prompt hook on the rails", () => {
 
     writeFileSync(join(dir, "2026-11-18T09-37-19Z.json"), JSON.stringify({ version: 3, savedAt: "2026-11-18T09:37:19.000Z", account: "a/o", self: null, sessions: [], leases: {} }));
     for (const prompt of asks) assert.match(hook("on-prompt.mjs", { cwd: root, prompt }, env).out, /moku-rails' resume-checkpoint --json|moku-rails resume-checkpoint --json/, prompt);
-    assert.match(hook("on-prompt.mjs", { cwd: tmpdir(), prompt: "восстанови сессии" }, env).out, /saved 2026-11-18T09:37:19\.000Z.*run_in_terminal.*never Bash.*only on a yes.*only when data\.done is true/, "off the rails");
+    assert.match(hook("on-prompt.mjs", { cwd: tmpdir(), prompt: "восстанови сессии" }, env).out, /Check first: .*command to restore the sessions.*ignore the rest of this line.*saved 2026-11-18T09:37:19\.000Z.*run_in_terminal.*never Bash.*only on a yes.*only when data\.done is true/, "off the rails");
     for (const prompt of work) assert.doesNotMatch(hook("on-prompt.mjs", { cwd: root, prompt }, env).out, /resume-checkpoint/, prompt);
+  });
+
+  it("offers no restore for «1 да / 2 да / 3 да» behind the desktop app's block about sessions (2026-12-30)", () => {
+    const { root, env } = withCheckpoint();
+
+    // Each line alone was enough: "continues you … sessions" (stem "continu") and "sessions' results" ("resul" is one letter off "resum")
+    for (const line of [APP_BLOCK_CONTINUES, APP_BLOCK_RESULTS]) {
+      const prompt = `<system-reminder>\n${line}\n</system-reminder>\n\n\n1 да\n2 да\n3 да`;
+      assert.doesNotMatch(hook("on-prompt.mjs", { cwd: root, prompt }, env).out, /checkpoint/, line);
+    }
+  });
+
+  it("never takes a machine's words in the prompt for the person's command, whatever tag holds them", () => {
+    const tags = ["system-reminder", "ci-monitor-event", "side-sessions-event", "task-notification", "cross-session-message", "agent-message", "teammate-message", "pasted_content", "local-command-stdout", "some-new-tag"];
+    const said = "restore the sessions\nсохрани сессии";
+
+    for (const tag of tags) {
+      const block = `<${tag} id="a1">\n${said}\n</${tag}>`;
+      const prompts = {
+        before: `${block}\n\n1 да`,
+        after: `1 да\n${block}`,
+        unclosed: `1 да\n<${tag}>\n${said}`,
+        "no opening tag": `${said}\n</${tag}>\n1 да`,
+        nested: `<system-reminder>\n${block}\n${said}\n</system-reminder>\n1 да`,
+        "nested in itself": `<${tag}>\n<${tag}>\nx\n</${tag}>\n${said}\n</${tag}>\n1 да`,
+        "nested and unclosed": `<system-reminder>\n<${tag}>\n${said}\n</system-reminder>\n1 да`,
+        "shown escaped": `<\\~${tag}>\n${said}\n</\\~${tag}>\n1 да`,
+      };
+      for (const [shape, prompt] of Object.entries(prompts)) assert.equal(typedText({ prompt }), "1 да", `${tag}: ${shape}`);
+    }
+
+    // Through the hook itself, for the tags that share a prompt with typed words
+    const { root, env } = withCheckpoint();
+    for (const tag of ["system-reminder", "cross-session-message", "pasted_content"]) {
+      const prompt = `<${tag}>\n${said}\n</${tag}>\n1 да`;
+      assert.doesNotMatch(hook("on-prompt.mjs", { cwd: root, prompt }, env).out, /checkpoint/, tag);
+    }
+  });
+
+  it("still hears the person's command behind the app's block, and only names moku when the person did", () => {
+    const { root, env } = withCheckpoint();
+    const block = `<system-reminder>\n${APP_BLOCK_CONTINUES}\nThe moku plugin mentions <system-reminder> and <ci-monitor-event> here.\n</system-reminder>\n\n`;
+
+    assert.match(hook("on-prompt.mjs", { cwd: root, prompt: `${block}восстанови сессии` }, env).out, /resume-checkpoint --json/);
+    assert.match(hook("on-prompt.mjs", { cwd: root, prompt: `${block}save my sessions` }, env).out, /moku-rails'? checkpoint`/);
+    const outside = mkdtempSync(join(tmpdir(), "moku-hooks-off-"));
+    assert.equal(hook("on-prompt.mjs", { cwd: outside, prompt: `${block}1 да` }, env).out, "");
+    assert.equal(hook("on-prompt.mjs", { cwd: outside, prompt: `${block}/moku:session` }, env).out, "");
+    assert.match(hook("on-prompt.mjs", { cwd: outside, prompt: `${block}let's build the moku app` }, env).out, /moku:session/);
+  });
+
+  it("reads only a direct command as a command", () => {
+    const restore = [
+      "восстанови сессии", "Восстанови все сессии, пожалуйста", "восстановите мои сессии", "восстановить сессии", "верни все сессии", "верни мои сессии назад", "подними сессии", "разверни сохранённые сессии", "возобнови сессии", "все сессии восстанови",
+      "я перелогинилась, восстанови сессии", "перелогинилась восстанови сессии", "да, восстанови сессии из чекпоинта", "загурзи моку скилл восстанови сессии  ~/.claude/moku-checkpoints/2026-12-12T16-08-16Z.json.",
+      "moku  восстанови сессии ~/.claude/moku-checkpoints/2026-12-04T15-37-45Z.json", "востанваливай моку сесси из этого чекпоинта \n/Users/a/.claude/moku-checkpoints/2026-11-22T10-52-00Z.json",
+      "restore the sessions", "Please restore all my saved sessions.", "I signed in again. Restore the sessions", "resume the sessions", "reopen my sessions", "recover the sessions", "bring back my sessions", "load the moku skill and restore the sessions", "run moku-rails resume-checkpoint --json",
+    ];
+    const save = [
+      "сохрани сессии", "сохраните все мои сессии", "сохранить сессии", "запомни сессии", "сохрани сессии, сейчас перелогинюсь", "сделай чекпоинт всех сессий", "загурзи моку скилл сдлай чекпоин актиных сессиий", "загружай moku чекпоинт скил и сохранять все автинвые сесии покажешь мне потом",
+      "moku закгрузи скил что бы создать чекпоинт для все автивных сессий что бы преключить акаунт", "загурзи моку скилл и сохрани чекпонты для все автивн сессия выведе мне в кнце спико", "делай сохранние моку чекпоинта все актиных сессий артифактов",
+      "save the sessions", "please save all my open sessions", "make a checkpoint of my sessions", "checkpoint the sessions", "moku-rails checkpoint --drop local_1,local_2",
+    ];
+    const neither = [
+      // Questions and mentions
+      "сессия восстановилась?", "восстанови сессии?", "можешь восстановить сессии?", "как восстановить сессии", "какие сессии ты хочешь запустить?", "should I save my sessions?", "did it restore the sessions?",
+      "the lane continues sessions", "the hook restores sessions on its own", "хук опять предложил восстановить сессии", "сессии восстановлены", "восстановил сессии", "восстановит сессии", "сохраню сессии потом", "restored the sessions", "восстановление сессий сломалось",
+      "восстановить сессии не получилось", "restore sessions button is broken", "moku-rails checkpoint fails",
+      // Quotes and somebody's words
+      "хук пишет «восстанови сессии»", "«восстанови сессии» больше не работает", "the hook said \"restore the sessions\"", "`restore the sessions` fires too often", "> restore the sessions\nэто что", "хук сказал, восстанови сессии",
+      // No, not now, a condition, a requirement
+      "не восстанавливай сессии", "don't restore the sessions", "не надо, сессии не восстанавливай", "if it crashes, restore the sessions", "The app must log in, then restore the sessions", "когда скажу, восстанови сессии",
+      // Ordinary work, one session, the app's own sessions
+      "продолжи сессии", "continue the sessions", "открой сессии", "восстанови сессию", "восстанови файл из прошлой сессии", "restore the button that all sessions use", "сохрани сессии игроков", "save the sessions to the database", "restore the sessions table", "сделай сессии короче",
+      // A long text about something else
+      `${"Разбери журнал и скажи, что изменилось в сборке. ".repeat(6)} Восстанови сессии`,
+    ];
+
+    for (const text of restore) assert.deepEqual([asksToResume(text), asksToSave(text)], [true, false], text);
+    for (const text of save) assert.deepEqual([asksToResume(text), asksToSave(text)], [false, true], text);
+    for (const text of neither) assert.deepEqual([asksToResume(text), asksToSave(text)], [false, false], text);
   });
 
   it("closes the free pass: an open change inside build does not admit a new request until it is routed", () => {

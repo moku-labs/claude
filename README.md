@@ -133,7 +133,8 @@ writes `~/.claude/moku-checkpoints/<time>.json` with exactly the sessions the si
 sessions that are not archived, each with its parent in the tree, title, folder, worktree, branch, permission mode
 and which session leases each worktree (`--drop <ids>` leaves sessions out on request). After the new sign-in the
 person says "restore the sessions" («восстанови сессии», read through typos), and the session does all of it with
-its own tools. `moku-rails resume-checkpoint --json` compares the newest checkpoint with the current account's
+its own tools. Only a direct command the person typed counts, for both: not a question, a mention, a quote or text
+the app put into the prompt. `moku-rails resume-checkpoint --json` compares the newest checkpoint with the current account's
 records and the app's worktree registry and plans three phases, each from what the app has once the one before is
 done: (1) `unarchive_session` for a session the account keeps archived, and one `run_in_terminal` of `--open`, which
 opens each missing session with `claude --desktop --resume` (never with `--permission-mode`, which `--desktop`
